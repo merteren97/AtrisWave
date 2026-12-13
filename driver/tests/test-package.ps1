@@ -46,3 +46,7 @@ try {
     }
     [IO.Directory]::Delete($temp)
 }
+
+# GitHub's Windows PowerShell wrapper propagates the last native exit code.
+# Both rejection probes intentionally return nonzero. Assertions above throw on failure.
+exit 0
