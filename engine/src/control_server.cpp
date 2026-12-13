@@ -613,7 +613,7 @@ std::string ControlServer::handle_command_line(const std::string& line, bool& sh
         std::snprintf(
             buf,
             sizeof(buf),
-            "{\"engine_state\":%u,\"sample_rate\":%u,\"buffer_frames\":%u,\"channel_count\":%u,\"version\":\"0.1.4\"}",
+            "{\"engine_state\":%u,\"sample_rate\":%u,\"buffer_frames\":%u,\"channel_count\":%u,\"version\":\"0.1.5\"}",
             status.engine_state,
             status.sample_rate,
             status.buffer_frames,
@@ -678,8 +678,19 @@ std::string ControlServer::handle_command_line(const std::string& line, bool& sh
         return ok ? make_ok_response(id, "{\"applied\":true}") : make_err_response(id, "invalid_channel");
     }
 
+    if (*cmd == "get_mic_dsp") {
+        return make_ok_response(id, serialize_mic_cfg_json(handler_->get_mic_dsp()));
+    }
+
     if (*cmd == "set_mic_dsp") {
-        MicDspConfig cfg{};
+        MicDspConfig cfg = handler_->get_mic_dsp();
+        if (find_json_value_start(line, "input_channel")) {
+            const auto channel = extract_json_number(line, "input_channel");
+            if (!channel || (*channel != 0 && *channel != 1 && *channel != 2)) {
+                return make_err_response(id, "invalid_input_channel");
+            }
+            cfg.input_channel = static_cast<uint32_t>(*channel);
+        }
         if (auto v = extract_json_bool(line, "bypass_all")) cfg.bypass_all = *v;
         if (auto v = extract_json_bool(line, "direct_monitor")) cfg.direct_monitor = *v;
         if (auto v = extract_json_bool(line, "monitor_processed")) cfg.monitor_processed = *v;
@@ -752,7 +763,8 @@ std::string ControlServer::handle_command_line(const std::string& line, bool& sh
         if (!loaded.has_value()) {
             return make_err_response(id, "preset_not_found");
         }
-        return make_ok_response(id, "{\"loaded\":true,\"name\":\"" + audio::json_escape(*name) + "\"}");
+        return make_ok_response(id, "{\"loaded\":true,\"name\":\"" + audio::json_escape(*name) +
+                                    "\",\"mic_dsp\":" + serialize_mic_cfg_json(*loaded) + "}");
     }
 
     if (*cmd == "list_presets") {
@@ -832,12 +844,15 @@ std::string ControlServer::handle_command_line(const std::string& line, bool& sh
         for (size_t i = 0; i < channels.size(); ++i) {
             if (i > 0) json.push_back(',');
             const auto& c = channels[i];
-            char num_buf[256]{};
+            const auto& dsp = c.dsp_config;
+            char num_buf[1024]{};
             std::snprintf(
                 num_buf,
                 sizeof(num_buf),
                 ",\"is_system\":%s,\"volume\":%.4f,\"muted\":%s,\"solo\":%s,\"pan\":%.4f,"
-                "\"send_a1\":%s,\"send_a2\":%s,\"send_b1\":%s,\"send_b2\":%s,\"echo_locked_a1_a2\":%s",
+                "\"send_a1\":%s,\"send_a2\":%s,\"send_b1\":%s,\"send_b2\":%s,\"echo_locked_a1_a2\":%s,"
+                "\"eq_low_db\":%.4f,\"eq_mid1_db\":%.4f,\"eq_high_db\":%.4f,\"comp_enabled\":%s,"
+                "\"comp_threshold_db\":%.4f,\"duck_source_id\":%d,\"duck_depth_db\":%.4f",
                 c.is_system ? "true" : "false",
                 c.volume,
                 c.muted ? "true" : "false",
@@ -847,14 +862,17 @@ std::string ControlServer::handle_command_line(const std::string& line, bool& sh
                 c.send_a2 ? "true" : "false",
                 c.send_b1 ? "true" : "false",
                 c.send_b2 ? "true" : "false",
-                c.echo_locked_a1_a2 ? "true" : "false");
+                c.echo_locked_a1_a2 ? "true" : "false",
+                dsp.eq_low_db, dsp.eq_mid1_db, dsp.eq_high_db, dsp.comp_enabled ? "true" : "false",
+                dsp.comp_threshold_db, dsp.duck_source_id, dsp.duck_depth_db);
 
             json += "{\"channel_id\":" + std::to_string(c.channel_id) +
                     ",\"name\":\"" + audio::json_escape(c.name) +
                     "\",\"source_type\":\"" + audio::json_escape(c.source_type) +
                     "\",\"device_id\":\"" + audio::json_escape(c.device_id) +
                     "\",\"color\":\"" + audio::json_escape(c.color) + "\"" +
-                    num_buf + ",\"bound_apps\":[";
+                    num_buf + ",\"source_ready\":" + (c.source_ready ? "true" : "false") +
+                    ",\"chatmix\":" + std::to_string(c.chatmix) + ",\"bound_apps\":[";
             for (size_t a = 0; a < c.bound_apps.size(); ++a) {
                 if (a > 0) json.push_back(',');
                 json += "\"" + audio::json_escape(c.bound_apps[a]) + "\"";
@@ -986,9 +1004,30 @@ std::string ControlServer::handle_command_line(const std::string& line, bool& sh
         return make_ok_response(id, "{\"updated\":true}");
     }
 
-    if (*cmd == "set_channel_dsp") {
+    if (*cmd == "set_channel_dsp" || *cmd == "set_channel_mix") {
         ChannelDspConfig cfg{};
-        cfg.channel_id = static_cast<uint32_t>(extract_json_uint(line, "channel_id").value_or(0));
+        const auto channel_id = extract_json_uint(line, "channel_id");
+        if (!channel_id || *channel_id >= ATRISWAVE_MAX_CHANNELS) {
+            return make_err_response(id, "invalid_channel_id");
+        }
+        cfg.channel_id = static_cast<uint32_t>(*channel_id);
+        // A partial DSP update must not implicitly unmute a channel or clear
+        // settings from another control. Merge omitted fields with the live snapshot.
+        for (const auto& channel : handler_->list_channels()) {
+            if (channel.channel_id != cfg.channel_id) continue;
+            cfg = channel.dsp_config;
+            cfg.channel_id = channel.channel_id;
+            cfg.volume = channel.volume;
+            cfg.muted = channel.muted;
+            cfg.solo = channel.solo;
+            cfg.pan = channel.pan;
+            break;
+        }
+        // Older clients send a mix-only payload using the full DSP command.
+        cfg.mix_only = *cmd == "set_channel_mix" ||
+                       (line.find("\"eq_") == std::string_view::npos &&
+                        line.find("\"comp_") == std::string_view::npos &&
+                        line.find("\"duck_") == std::string_view::npos);
         if (auto v = extract_json_number(line, "volume")) cfg.volume = static_cast<float>(*v);
         if (auto v = extract_json_bool(line, "muted")) cfg.muted = *v;
         if (auto v = extract_json_bool(line, "solo")) cfg.solo = *v;

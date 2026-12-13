@@ -13,6 +13,13 @@ public sealed class AudioSessionInfo : ObservableObject
     private float _peak;
     private bool _isCapture;
     private bool _isActive;
+    private string _currentDeviceName = string.Empty;
+    [JsonIgnore]
+    public string CurrentDeviceName
+    {
+        get => _currentDeviceName;
+        set => SetProperty(ref _currentDeviceName, value);
+    }
     private string _deviceId = string.Empty;
     private string _targetDeviceId = string.Empty;
     private bool _loopbackCapture;

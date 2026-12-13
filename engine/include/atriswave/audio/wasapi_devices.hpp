@@ -23,6 +23,9 @@ public:
     /// Enumerates all active WASAPI capture and render endpoints.
     [[nodiscard]] static std::vector<AudioDeviceInfo> enumerate_devices(bool query_mix_format = true);
 
+    // First-run selection only. Never replace an explicitly saved binding.
+    [[nodiscard]] static std::string setup_endpoint(const std::vector<AudioDeviceInfo>& devices, bool capture);
+
     /// Returns true if the friendly name matches known virtual audio drivers
     /// (VB-Cable, Virtual Audio, AtrisWave, VoiceMeeter).
     [[nodiscard]] static bool is_virtual_device_name(std::string_view name) noexcept;

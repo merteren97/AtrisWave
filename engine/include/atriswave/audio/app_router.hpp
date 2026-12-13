@@ -28,7 +28,7 @@ struct RouteResult {
 class AppRouter final {
 public:
     /// Enumerates active Windows render audio sessions via `IAudioSessionManager2`.
-    [[nodiscard]] static std::vector<AudioSessionInfo> list_sessions();
+    [[nodiscard]] static std::vector<AudioSessionInfo> list_sessions(bool group_by_name = true);
 
     /// Attempts to redirect a process's audio output to `target_device_id` via
     /// the versioned `IAudioPolicyConfigFactory` COM shim.

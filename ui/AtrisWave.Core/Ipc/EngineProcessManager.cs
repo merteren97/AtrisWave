@@ -199,6 +199,10 @@ public sealed class EngineProcessManager : IDisposable
             KillResidualEngineProcesses();
         }
 
+        // Ensure companion background processes (watchdog / plugin host) also exit cleanly
+        KillProcessByName("AtrisWaveWatchdog");
+        KillProcessByName("AtrisWavePluginHost");
+
         lock (_sync)
         {
             _process?.Dispose();
@@ -230,7 +234,12 @@ public sealed class EngineProcessManager : IDisposable
             }
         }
 
-        Process[] existing = Process.GetProcessesByName("AtrisWaveEngine");
+        KillProcessByName("AtrisWaveEngine");
+    }
+
+    private static void KillProcessByName(string processName)
+    {
+        Process[] existing = Process.GetProcessesByName(processName);
         try
         {
             foreach (Process p in existing)

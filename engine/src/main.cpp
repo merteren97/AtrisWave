@@ -26,7 +26,7 @@
 
 namespace {
 
-constexpr const char* kEngineVersion = "0.1.4";
+constexpr const char* kEngineVersion = "0.1.5";
 constexpr const wchar_t* kSingleInstanceMutexName = L"Local\\AtrisWaveEngineSingleInstance";
 constexpr const wchar_t* kShutdownEventName = L"Local\\AtrisWaveEngineShutdown";
 constexpr const wchar_t* kHiddenWindowClassName = L"AtrisWaveEngineHiddenSessionWindow";
@@ -184,6 +184,7 @@ int run_engine_main(HINSTANCE instance, const std::vector<std::string>& args) {
         }
         if (arg == "--headless-test") {
             headless_test = true;
+            SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
         }
     }
 

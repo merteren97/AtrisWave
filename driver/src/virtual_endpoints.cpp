@@ -136,10 +136,8 @@ NTSTATUS AtrisWaveSetEndpointFormat(
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (sample_rate < ATRISWAVE_VAD_MIN_SAMPLE_RATE ||
-        sample_rate > ATRISWAVE_VAD_MAX_SAMPLE_RATE ||
-        channels < ATRISWAVE_VAD_MIN_CHANNELS ||
-        channels > ATRISWAVE_VAD_MAX_CHANNELS) {
+    // The PCM bridge and both WaveRT conversion paths use fixed stereo frames.
+    if (sample_rate != kDefaultSampleRate || channels != kDefaultChannels) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -150,8 +148,6 @@ NTSTATUS AtrisWaveSetEndpointFormat(
         KeReleaseSpinLock(&ctx->state_lock, old_irql);
         return STATUS_DEVICE_BUSY;
     }
-    ep->ring_header.sample_rate = sample_rate;
-    ep->ring_header.channels = channels;
     ep->ring_header.write_frame_idx = 0u;
     ep->ring_header.read_frame_idx = 0u;
     KeReleaseSpinLock(&ctx->state_lock, old_irql);
@@ -171,8 +167,7 @@ NTSTATUS AtrisWaveMapEndpointRing(
     KIRQL old_irql;
     KeAcquireSpinLock(&ctx->state_lock, &old_irql);
     AtrisWaveEndpointRuntime* ep = &ctx->endpoints[endpoint_id];
-    ep->ring_header.state = ATRISWAVE_VAD_RING_STATE_RUNNING;
-    ep->active = 1u;
+    // This query only describes the ring. Only KSSTATE_RUN starts a stream.
 
     out_info->endpoint_id = endpoint_id;
     out_info->capacity_frames = ep->ring_header.capacity_frames;
@@ -187,6 +182,23 @@ NTSTATUS AtrisWaveMapEndpointRing(
     KeReleaseSpinLock(&ctx->state_lock, old_irql);
 
     return STATUS_SUCCESS;
+}
+
+void AtrisWaveSetStreamRunning(PATRISWAVE_ADAPTER_CONTEXT ctx, uint32_t endpoint_id, bool running)
+{
+    if (ctx == nullptr || endpoint_id >= ATRISWAVE_VAD_ENDPOINT_COUNT) {
+        return;
+    }
+    KIRQL old_irql;
+    KeAcquireSpinLock(&ctx->state_lock, &old_irql);
+    auto& ep = ctx->endpoints[endpoint_id];
+    ep.stream_running = running ? 1u : 0u;
+    ep.active = running && ep.jack_connected ? 1u : 0u;
+    ep.ring_header.state = ep.active ? ATRISWAVE_VAD_RING_STATE_RUNNING : ATRISWAVE_VAD_RING_STATE_STOPPED;
+    // Discard queued samples atomically with respect to IOCTL and DPC transfers.
+    ep.ring_header.write_frame_idx = 0u;
+    ep.ring_header.read_frame_idx = 0u;
+    KeReleaseSpinLock(&ctx->state_lock, old_irql);
 }
 
 NTSTATUS AtrisWaveSetEndpointConnected(
@@ -212,6 +224,9 @@ NTSTATUS AtrisWaveSetEndpointConnected(
         ep->ring_header.state = ATRISWAVE_VAD_RING_STATE_STOPPED;
         ep->ring_header.write_frame_idx = 0u;
         ep->ring_header.read_frame_idx = 0u;
+    } else if (ep->stream_running) {
+        ep->active = 1u;
+        ep->ring_header.state = ATRISWAVE_VAD_RING_STATE_RUNNING;
     }
     KeReleaseSpinLock(&ctx->state_lock, old_irql);
 
@@ -260,6 +275,9 @@ void AtrisWaveSignalJackInfoChange(
     KIRQL old_irql;
     KeAcquireSpinLock(&ctx->state_lock, &old_irql);
     port_events = ctx->endpoints[endpoint_id].topo_port_events;
+    if (port_events != nullptr) {
+        port_events->AddRef();
+    }
     KeReleaseSpinLock(&ctx->state_lock, old_irql);
 
     if (port_events != nullptr) {
@@ -272,6 +290,7 @@ void AtrisWaveSignalJackInfoChange(
             pin_id,
             FALSE,
             ULONG(-1));
+        port_events->Release();
     }
 }
 
@@ -286,7 +305,10 @@ uint32_t AtrisWaveRtPushFramesDispatch(
     }
 
     AtrisWaveEndpointRuntime* ep = &ctx->endpoints[endpoint_id];
-    if (ep->pcm_buffer == nullptr) {
+    KIRQL old_irql;
+    KeAcquireSpinLock(&ctx->state_lock, &old_irql);
+    if (!ep->active || ep->pcm_buffer == nullptr) {
+        KeReleaseSpinLock(&ctx->state_lock, old_irql);
         return 0u;
     }
 
@@ -295,6 +317,7 @@ uint32_t AtrisWaveRtPushFramesDispatch(
         ep->ring_header.xrun_count += 1u;
     }
     ep->frames_transferred += static_cast<uint64_t>(written);
+    KeReleaseSpinLock(&ctx->state_lock, old_irql);
     return written;
 }
 
@@ -309,7 +332,10 @@ uint32_t AtrisWaveRtPullFramesDispatch(
     }
 
     AtrisWaveEndpointRuntime* ep = &ctx->endpoints[endpoint_id];
-    if (ep->pcm_buffer == nullptr) {
+    KIRQL old_irql;
+    KeAcquireSpinLock(&ctx->state_lock, &old_irql);
+    if (!ep->active || ep->pcm_buffer == nullptr) {
+        KeReleaseSpinLock(&ctx->state_lock, old_irql);
         return 0u;
     }
 
@@ -318,5 +344,6 @@ uint32_t AtrisWaveRtPullFramesDispatch(
         ep->ring_header.xrun_count += 1u;
     }
     ep->frames_transferred += static_cast<uint64_t>(read);
+    KeReleaseSpinLock(&ctx->state_lock, old_irql);
     return read;
 }

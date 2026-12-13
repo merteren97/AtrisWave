@@ -42,8 +42,8 @@ NTSTATUS AtrisWaveCreateControlDevice(PDRIVER_OBJECT driver_object, PATRISWAVE_A
         return status;
     }
 
-    ctrl_dev->Flags &= ~DO_DEVICE_INITIALIZING;
     ctx->control_device = ctrl_dev;
+    ctrl_dev->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;
 }
 
@@ -81,6 +81,7 @@ NTSTATUS AtrisWaveHandleControlIrp(PDEVICE_OBJECT device_object, PIRP irp)
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
+    const auto* descriptors = AtrisWaveGetEndpointDescriptors(nullptr);
     const ULONG ioctl = stack->Parameters.DeviceIoControl.IoControlCode;
     const ULONG in_len = stack->Parameters.DeviceIoControl.InputBufferLength;
     const ULONG out_len = stack->Parameters.DeviceIoControl.OutputBufferLength;
@@ -183,8 +184,8 @@ NTSTATUS AtrisWaveHandleControlIrp(PDEVICE_OBJECT device_object, PIRP irp)
             if (hdr->endpoint_id >= ATRISWAVE_VAD_ENDPOINT_COUNT ||
                 hdr->frames == 0u ||
                 hdr->frames > ATRISWAVE_VAD_MAX_PCM_CHUNK_FRAMES ||
-                hdr->channels < ATRISWAVE_VAD_MIN_CHANNELS ||
-                hdr->channels > ATRISWAVE_VAD_MAX_CHANNELS) {
+                descriptors[hdr->endpoint_id].direction != ATRISWAVE_ENDPOINT_CAPTURE ||
+                hdr->channels != descriptors[hdr->endpoint_id].default_channels) {
                 status = STATUS_INVALID_PARAMETER;
                 break;
             }
@@ -196,8 +197,9 @@ NTSTATUS AtrisWaveHandleControlIrp(PDEVICE_OBJECT device_object, PIRP irp)
             }
             const auto* samples = reinterpret_cast<const float*>(
                 static_cast<const uint8_t*>(sys_buf) + sizeof(AtrisWaveVadPcmWriteHeader));
-            (void)AtrisWaveRtPushFramesDispatch(&g_atriswave_ctx, hdr->endpoint_id, samples, hdr->frames);
-            status = STATUS_SUCCESS;
+            const uint32_t written = AtrisWaveRtPushFramesDispatch(
+                &g_atriswave_ctx, hdr->endpoint_id, samples, hdr->frames);
+            status = written == hdr->frames ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
             break;
         }
 
@@ -209,7 +211,8 @@ NTSTATUS AtrisWaveHandleControlIrp(PDEVICE_OBJECT device_object, PIRP irp)
                 break;
             }
             const auto req = *static_cast<const AtrisWaveVadPcmReadRequest*>(sys_buf);
-            if (req.endpoint_id >= ATRISWAVE_VAD_ENDPOINT_COUNT) {
+            if (req.endpoint_id >= ATRISWAVE_VAD_ENDPOINT_COUNT ||
+                descriptors[req.endpoint_id].direction != ATRISWAVE_ENDPOINT_RENDER) {
                 status = STATUS_INVALID_PARAMETER;
                 break;
             }

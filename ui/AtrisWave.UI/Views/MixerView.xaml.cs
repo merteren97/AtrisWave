@@ -144,14 +144,6 @@ public partial class MixerView : UserControl
         }
     }
 
-    private void OnChatMixBarMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ClickCount == 2 && DataContext is MainViewModel vm)
-        {
-            vm.ResetChatMixCommand.Execute(null);
-        }
-    }
-
     private static bool HasDraggableApp(IDataObject data)
         => data.GetDataPresent(ProcessDragFormat) || data.GetDataPresent(typeof(AudioSessionInfo));
 

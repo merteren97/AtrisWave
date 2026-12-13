@@ -1,5 +1,7 @@
 [English](README.md) | Türkçe
 
+**v0.1.5** günlük mikser, yönlendirme matrisi ve mikrofon giriş kontrollerini ekler. Standart indirme paketi sanal sürücü içermez. Yerel sanal kanallar için imzalı AtrisWaveVAD sürücüsünün ayrıca kurulması gerekir. Sanal makine testi yalnızca geliştirme amaçlıdır.
+
 # AtrisWave
 
 [![Lisans: Apache-2.0](https://img.shields.io/badge/Lisans-Apache--2.0-blue.svg)](LICENSE)
@@ -55,7 +57,7 @@ Windows 10/11 64-bit sistemlerde çekirdek sürücülerinin Test-Signing modu a�
 
 - **Faz 0 — Temel Altyapı ve Gerçek Zamanlı İskelet**: Ortak C-ABI IPC (`Local\AtrisWaveTelemetryV1` seqlock SHM + geçerli kullanıcı DACL'li `\\.\pipe\AtrisWaveEngine` Named Pipe), C++20 RT temel bileşenleri ve .NET 10 WPF Stüdyo arayüzü.
 - **Faz 1 — Sürücüsüz Yönlendirme ve Tam Mikrofon DSP'si**: Windows 10/11 **WASAPI Process Loopback** (`AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`), kalıcı uygulama bazlı yönlendirme, `IAudioClient3` ve tam Çift Yollu Mikrofon DSP zinciri.
-- **Faz 2 — Yerel Sanal Ses Sürücüsü (`driver/`)**: Doğrulanmış paylaşımlı halka tamponları ve otomatik test imzalama / Attestation paketleme betikleriyle 6 sanal uç nokta sunan açık kaynak SysVAD/WaveRT sürücüsü (`AtrisWaveVAD.sys`).
+- **Faz 2 — Yerel Sanal Ses Sürücüsü (`driver/`)**: SysVAD/WaveRT sürücüsü başlangıçta beş bağlı uç nokta ve isteğe bağlı on bir oynatma yuvası sunar. Varsayılan derleme imzasızdır. [Sürücü paketleme kılavuzu](driver/README.md).
 - **Faz 3 — Süreç Dışı Eklenti Koruması, Otomasyon ve Dağıtım (`plugin-host/`, `installer/`)**: 5 ms çökme baypaslı korumalı CLAP/VST3 barındırma, AutoEq `.txt` içe aktarma, FFT konvolüsyon reverb, pitch shifter, genel kısayollar, Stream Deck JSON-RPC API, Inno Setup 6 kurulum sihirbazı ve WinGet manifesti.
 
 ---

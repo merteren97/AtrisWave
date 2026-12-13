@@ -59,7 +59,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             snapshot_path = args[++i];
         } else if (arg == "--version") {
             attach_parent_console_if_needed();
-            std::cout << "AtrisWaveWatchdog 0.1.4\n";
+            std::cout << "AtrisWaveWatchdog 0.1.5\n";
             return 0;
         }
     }
@@ -75,7 +75,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         atriswave::audio::FailsafeWatchdog wd = snapshot_path.empty()
             ? atriswave::audio::FailsafeWatchdog()
             : atriswave::audio::FailsafeWatchdog(snapshot_path);
-        (void)wd.restore_if_needed();
+        (void)wd.restore_if_needed(watch_pid);
         return 0;
     }
 
@@ -84,7 +84,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     atriswave::audio::FailsafeWatchdog wd = snapshot_path.empty()
         ? atriswave::audio::FailsafeWatchdog()
         : atriswave::audio::FailsafeWatchdog(snapshot_path);
-    (void)wd.restore_if_needed();
+    (void)wd.restore_if_needed(watch_pid);
 
     CloseHandle(proc);
     return 0;

@@ -190,12 +190,21 @@ public partial class App : Application
         => _viewModel?.ToggleLanguageCommand.Execute(null);
 
     private async void OnTrayExitClick(object sender, RoutedEventArgs e)
+        => await ExitApplicationAsync();
+
+    public async Task ExitApplicationAsync()
     {
+        if (IsExiting)
+        {
+            return;
+        }
+
         try
         {
             IsExiting = true;
             _trayFlyout?.Close();
             _trayIcon?.Dispose();
+            _trayIcon = null;
             if (_viewModel is not null)
             {
                 if (!_viewModel.KeepEngineRunningOnExit)
@@ -204,6 +213,7 @@ public partial class App : Application
                 }
 
                 _viewModel.Dispose();
+                _viewModel = null;
             }
             _mainWindow?.Close();
         }

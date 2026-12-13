@@ -8,13 +8,14 @@ namespace AtrisWave.Core.Models;
 /// </summary>
 public sealed partial class MicDspSettings : ObservableObject
 {
-    [ObservableProperty] private bool _directMonitor = true;
+    [ObservableProperty] private int _inputChannel;
+    [ObservableProperty] private bool _directMonitor = false;
     [ObservableProperty] private bool _monitorProcessed = true;
     [ObservableProperty] private bool _bypassAll = false;
     [ObservableProperty] private float _monitorGain = 1.0f;
 
     [ObservableProperty] private bool _denoiseEnabled = false;
-    [ObservableProperty] private float _denoiseStrength = 0.25f;
+    [ObservableProperty] private float _denoiseStrength = 0.35f;
 
     [ObservableProperty] private bool _gateEnabled = false;
     [ObservableProperty] private float _gateThresholdDb = -45.0f;
@@ -24,7 +25,7 @@ public sealed partial class MicDspSettings : ObservableObject
     [ObservableProperty] private float _eqLowDb = 0.0f;
     [ObservableProperty] private float _eqMid1Hz = 500.0f;
     [ObservableProperty] private float _eqMid1Db = 0.0f;
-    [ObservableProperty] private float _eqMid2Hz = 3000.0f;
+    [ObservableProperty] private float _eqMid2Hz = 2500.0f;
     [ObservableProperty] private float _eqMid2Db = 0.0f;
     [ObservableProperty] private float _eqHighDb = 0.0f;
 
@@ -39,17 +40,55 @@ public sealed partial class MicDspSettings : ObservableObject
     [ObservableProperty] private bool _reverbEnabled = false;
     [ObservableProperty] private int _reverbMode = 0; // 0=Algorithmic, 1=StudioBooth, 2=BroadcastRoom, 3=ConcertHall
     [ObservableProperty] private float _reverbWet = 0.15f;
-    [ObservableProperty] private float _reverbRoom = 0.45f;
+    [ObservableProperty] private float _reverbRoom = 0.4f;
     [ObservableProperty] private float _reverbDamp = 0.50f;
 
     [ObservableProperty] private bool _pitchEnabled = false;
     [ObservableProperty] private float _pitchSemitones = 0.0f;
 
     [ObservableProperty] private bool _limiterEnabled = true;
-    [ObservableProperty] private float _limiterCeilingDb = -0.5f;
+    [ObservableProperty] private float _limiterCeilingDb = -1.0f;
+
+    public void ApplySnapshot(MicDspWireDto snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        InputChannel = snapshot.InputChannel;
+        DirectMonitor = snapshot.DirectMonitor;
+        MonitorProcessed = snapshot.MonitorProcessed;
+        BypassAll = snapshot.BypassAll;
+        MonitorGain = snapshot.MonitorGain;
+        DenoiseEnabled = snapshot.DenoiseEnabled;
+        DenoiseStrength = snapshot.DenoiseStrength;
+        GateEnabled = snapshot.GateEnabled;
+        GateThresholdDb = snapshot.GateThresholdDb;
+        EqEnabled = snapshot.EqEnabled;
+        EqHpfHz = snapshot.EqHpfHz;
+        EqLowDb = snapshot.EqLowDb;
+        EqMid1Hz = snapshot.EqMid1Hz;
+        EqMid1Db = snapshot.EqMid1Db;
+        EqMid2Hz = snapshot.EqMid2Hz;
+        EqMid2Db = snapshot.EqMid2Db;
+        EqHighDb = snapshot.EqHighDb;
+        CompEnabled = snapshot.CompEnabled;
+        CompThresholdDb = snapshot.CompThresholdDb;
+        CompRatio = snapshot.CompRatio;
+        CompMakeupDb = snapshot.CompMakeupDb;
+        DuckingEnabled = snapshot.DuckingEnabled;
+        DuckingDepthDb = snapshot.DuckingDepthDb;
+        ReverbEnabled = snapshot.ReverbEnabled;
+        ReverbMode = snapshot.ReverbMode;
+        ReverbWet = snapshot.ReverbWet;
+        ReverbRoom = snapshot.ReverbRoom;
+        ReverbDamp = snapshot.ReverbDamp;
+        PitchEnabled = snapshot.PitchEnabled;
+        PitchSemitones = snapshot.PitchSemitones;
+        LimiterEnabled = snapshot.LimiterEnabled;
+        LimiterCeilingDb = snapshot.LimiterCeilingDb;
+    }
 
     public MicDspWireDto ToWireDto() => new()
     {
+        InputChannel = InputChannel,
         DirectMonitor = DirectMonitor,
         MonitorProcessed = MonitorProcessed,
         BypassAll = BypassAll,
@@ -89,6 +128,7 @@ public sealed partial class MicDspSettings : ObservableObject
 /// </summary>
 public sealed class MicDspWireDto
 {
+    [JsonPropertyName("input_channel")] public int InputChannel { get; set; }
     [JsonPropertyName("direct_monitor")] public bool DirectMonitor { get; set; }
     [JsonPropertyName("monitor_processed")] public bool MonitorProcessed { get; set; }
     [JsonPropertyName("bypass_all")] public bool BypassAll { get; set; }

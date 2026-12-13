@@ -93,7 +93,8 @@ bool DriverBridgeClient::open() noexcept {
         &bytes_returned,
         nullptr);
 
-    if (!ok || bytes_returned != sizeof(info) || info.abi_version != ATRISWAVE_DRIVER_ABI_VERSION) {
+    if (!ok || bytes_returned != sizeof(info) || info.abi_version != ATRISWAVE_DRIVER_ABI_VERSION ||
+        info.endpoint_count != ATRISWAVE_VAD_ENDPOINT_COUNT) {
         CloseHandle(dev);
         return false;
     }
@@ -214,9 +215,11 @@ bool DriverBridgeClient::read_render_pcm(uint32_t endpoint_id,
     }
 
     const auto* hdr = reinterpret_cast<const AtrisWaveVadPcmReadHeader*>(buf.data());
-    const uint32_t got = std::min(hdr->frames_read, clamped);
+    if (hdr->endpoint_id != endpoint_id || hdr->channels != 2 || hdr->frames_read > clamped) return false;
+    const uint32_t got = hdr->frames_read;
     const size_t pcm_bytes = static_cast<size_t>(got) * 2u * sizeof(float);
-    if (got > 0u && bytes >= sizeof(AtrisWaveVadPcmReadHeader) + pcm_bytes) {
+    if (bytes < sizeof(AtrisWaveVadPcmReadHeader) + pcm_bytes) return false;
+    if (got > 0u) {
         std::memcpy(interleaved_stereo, buf.data() + sizeof(AtrisWaveVadPcmReadHeader), pcm_bytes);
         out_frames = got;
     }
@@ -253,7 +256,8 @@ DriverStatus DriverBridge::probe_driver() noexcept {
 
     CloseHandle(device);
 
-    if (ok && bytes_returned == sizeof(info) && info.abi_version == ATRISWAVE_DRIVER_ABI_VERSION) {
+    if (ok && bytes_returned == sizeof(info) && info.abi_version == ATRISWAVE_DRIVER_ABI_VERSION &&
+        info.endpoint_count == ATRISWAVE_VAD_ENDPOINT_COUNT) {
         status.driver_installed = true;
         status.abi_version = info.abi_version;
         status.driver_version = (info.major << 16u) | (info.minor << 8u) | info.patch;

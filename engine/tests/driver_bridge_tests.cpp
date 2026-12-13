@@ -172,15 +172,26 @@ void test_vad_ring_session_wraparound() {
     ATRIS_CHECK(!session.is_attached(), "Detached cleanly");
 }
 
-void test_driver_bridge_offline() {
+void test_driver_bridge_probe() {
     const auto status = atriswave::audio::DriverBridge::probe_driver();
-    ATRIS_CHECK(!status.driver_installed, "Driver not installed in test env");
-    ATRIS_CHECK(status.abi_version == 0u, "Offline abi_version == 0");
-    ATRIS_CHECK(status.endpoint_count == ATRISWAVE_VAD_ENDPOINT_COUNT, "endpoint_count == 6");
-    ATRIS_CHECK(status.fallback_mode == "wasapi_vbcable", "fallback_mode == wasapi_vbcable");
+    ATRIS_CHECK(status.endpoint_count == ATRISWAVE_VAD_ENDPOINT_COUNT, "Endpoint pool size matches ABI");
+    if (status.driver_installed) {
+        ATRIS_CHECK(status.abi_version == ATRISWAVE_DRIVER_ABI_VERSION, "Installed driver ABI matches");
+        ATRIS_CHECK(status.fallback_mode == "atriswave_vad", "Native driver mode");
+    } else {
+        ATRIS_CHECK(status.abi_version == 0u, "Offline abi_version == 0");
+        ATRIS_CHECK(status.fallback_mode == "wasapi_vbcable", "Offline fallback mode");
+    }
 }
 
 void test_routing_rules_store() {
+    atriswave::audio::RoutingRulesStore bad_store(std::filesystem::path{});
+    ATRIS_CHECK(!bad_store.set_rule({"app.exe", 2, "mock:id", false}), "No file path fails closed");
+    ATRIS_CHECK(bad_store.list_rules().empty(), "Failed writes do not leave phantom rules");
+    bad_store.reset_storage(true);
+    ATRIS_CHECK(bad_store.set_rule({"app.exe", 2, "mock:id", false}), "In-memory rule store");
+    ATRIS_CHECK(bad_store.storage_path().empty(), "No default file in isolated tests");
+
     const std::filesystem::path temp_file =
         std::filesystem::temp_directory_path() / "atriswave_routing_rules_test.json";
     std::error_code ec;
@@ -232,7 +243,7 @@ int main() {
     test_driver_ioctl_abi();
     test_hostile_ring_headers();
     test_vad_ring_session_wraparound();
-    test_driver_bridge_offline();
+    test_driver_bridge_probe();
     test_routing_rules_store();
 
     if (g_failures == 0) {

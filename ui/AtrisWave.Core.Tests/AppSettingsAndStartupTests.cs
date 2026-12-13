@@ -29,7 +29,8 @@ public sealed class AppSettingsAndStartupTests
         {
             var svc = new AppSettingsService(settingsPath);
             AppSettings defaults = svc.Load();
-            Assert.True(defaults.KeepEngineRunningOnExit);
+            Assert.False(defaults.KeepEngineRunningOnExit);
+            Assert.False(defaults.MinimizeToTrayOnClose);
             Assert.False(defaults.StartMinimizedToTray);
 
             var updated = new AppSettings
@@ -37,7 +38,8 @@ public sealed class AppSettingsAndStartupTests
                 AutoStartEngineOnLogon = true,
                 AutoStartAppOnLogon = true,
                 StartMinimizedToTray = true,
-                KeepEngineRunningOnExit = false,
+                MinimizeToTrayOnClose = true,
+                KeepEngineRunningOnExit = true,
                 Language = "tr",
                 IsStreamerMode = true,
                 GlobalHotkeysEnabled = false,
@@ -50,11 +52,20 @@ public sealed class AppSettingsAndStartupTests
             Assert.True(loaded.AutoStartEngineOnLogon);
             Assert.True(loaded.AutoStartAppOnLogon);
             Assert.True(loaded.StartMinimizedToTray);
-            Assert.False(loaded.KeepEngineRunningOnExit);
+            Assert.True(loaded.MinimizeToTrayOnClose);
+            Assert.True(loaded.KeepEngineRunningOnExit);
             Assert.Equal("tr", loaded.Language);
             Assert.True(loaded.IsStreamerMode);
             Assert.False(loaded.GlobalHotkeysEnabled);
             Assert.True(loaded.RpcServerEnabled);
+
+            // Legacy v1 settings file (missing settings_version, keep_engine_running_on_exit: true) migrates cleanly
+            File.WriteAllText(settingsPath, "{\"keep_engine_running_on_exit\":true,\"language\":\"tr\"}");
+            AppSettings migrated = svc.Load();
+            Assert.Equal(AppSettings.CurrentSettingsVersion, migrated.SettingsVersion);
+            Assert.False(migrated.KeepEngineRunningOnExit);
+            Assert.False(migrated.MinimizeToTrayOnClose);
+            Assert.Equal("tr", migrated.Language);
         }
         finally
         {

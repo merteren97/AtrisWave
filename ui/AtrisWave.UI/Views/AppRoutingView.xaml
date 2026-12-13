@@ -3,7 +3,121 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              xmlns:services="clr-namespace:AtrisWave.UI.Services">
-    <Grid>
+    <UserControl.Foreground><SolidColorBrush Color="#F1F5F9"/></UserControl.Foreground>
+    <UserControl.Resources>
+        <Style x:Key="MatrixCell" TargetType="ToggleButton" BasedOn="{StaticResource StudioToggleButtonStyle}">
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="Margin" Value="5,3"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="FontSize" Value="17"/>
+            <Setter Property="Content" Value="–"/>
+            <Setter Property="Foreground" Value="#8FA4BD"/>
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Content" Value="✓"/>
+                    <Setter Property="Foreground" Value="#92F3D9"/>
+                    <Setter Property="Background" Value="#113938"/>
+                    <Setter Property="BorderBrush" Value="#28665D"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" Content="{DynamicResource Io_RefreshDevices}" Command="{Binding SyncAllFromEngineCommand}" Style="{StaticResource StudioSecondaryButtonStyle}"/>
+            <ToggleButton Content="{DynamicResource Mix_Matrix}" IsChecked="{Binding IsMatrixOpen, Mode=TwoWay}" Style="{StaticResource StudioToggleButtonStyle}" Padding="16,8" Margin="0,0,8,0"/>
+            <ToggleButton Content="{DynamicResource Mix_Apps}" IsChecked="{Binding IsMatrixOpen, Converter={StaticResource InverseBoolConverter}, Mode=TwoWay}" Style="{StaticResource StudioToggleButtonStyle}" Padding="16,8" HorizontalAlignment="Left"/>
+        </DockPanel>
+        <Grid>
+        <ScrollViewer Visibility="{Binding IsMatrixOpen, Converter={StaticResource BoolToVisibilityConverter}}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel IsEnabled="{Binding IsEngineConnected}">
+                <TextBlock Text="{DynamicResource Mix_MatrixHint}" Foreground="#BECFE3" TextWrapping="Wrap" Margin="2,0,0,12"/>
+                <Border Background="#101A29" BorderBrush="#283950" BorderThickness="1" CornerRadius="12" Padding="12">
+                    <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.7*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{DynamicResource Mix_Source}" Foreground="#BBD5F1" Margin="8,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="1" Text="{DynamicResource Bus_A1_Name}" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#BBD5F1" FontWeight="SemiBold" FontSize="12"/>
+                        <TextBlock Grid.Column="2" Text="{DynamicResource Bus_A2_Name}" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#BBD5F1" FontWeight="SemiBold" FontSize="12"/>
+                        <TextBlock Grid.Column="3" Text="{DynamicResource Bus_B1_Name}" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#BBD5F1" FontWeight="SemiBold" FontSize="12"/>
+                        <TextBlock Grid.Column="4" Text="{DynamicResource Bus_B2_Name}" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#BBD5F1" FontWeight="SemiBold" FontSize="12"/>
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding DynamicChannels}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.7*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                                    <DockPanel Margin="6,4">
+                                        <Border Width="4" CornerRadius="2" Background="{Binding Color}" Margin="0,0,10,0"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="#F1F5F9" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{DynamicResource Mix_NoSource}" FontSize="11" Foreground="#EFB778"
+                                                       Visibility="{Binding SourceReady, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
+                                            <TextBlock Text="{DynamicResource Mix_Muted}" FontSize="11" Foreground="#FDA4AF"
+                                                       Visibility="{Binding Muted, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ToggleButton Grid.Column="1" Style="{StaticResource MatrixCell}" IsChecked="{Binding SendA1, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{DynamicResource Bus_A1_Name}" ToolTip="{DynamicResource Bus_A1_Desc}" IsEnabled="{Binding EchoLockedA1A2, Converter={StaticResource InverseBoolConverter}}"/>
+                                    <ToggleButton Grid.Column="2" Style="{StaticResource MatrixCell}" IsChecked="{Binding SendA2, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{DynamicResource Bus_A2_Name}" ToolTip="{DynamicResource Bus_A2_Desc}" IsEnabled="{Binding EchoLockedA1A2, Converter={StaticResource InverseBoolConverter}}"/>
+                                    <ToggleButton Grid.Column="3" Style="{StaticResource MatrixCell}" IsChecked="{Binding SendB1, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{DynamicResource Bus_B1_Name}" ToolTip="{DynamicResource Bus_B1_Desc}"/>
+                                    <ToggleButton Grid.Column="4" Style="{StaticResource MatrixCell}" IsChecked="{Binding SendB2, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{DynamicResource Bus_B2_Name}" ToolTip="{DynamicResource Bus_B2_Desc}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="{DynamicResource Mix_Feedback}" Foreground="#FBBF77" Margin="4,8,0,0"
+                           Visibility="{Binding DynamicChannels[3].SendB1, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                <TextBlock Text="{DynamicResource Bus_SectionTitle}" Foreground="#F1F5F9" FontSize="15" FontWeight="SemiBold" Margin="2,16,0,10"/>
+                <ItemsControl ItemsSource="{Binding OutputBuses}">
+                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Padding="12" Background="#111D30" CornerRadius="10" Margin="0,0,8,8">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <ToggleButton DockPanel.Dock="Right" IsChecked="{Binding Muted, Mode=TwoWay}" Content="{DynamicResource Mix_Mute}" Style="{StaticResource StudioMuteToggleButtonStyle}"/>
+                                        <StackPanel>
+                                            <TextBlock FontWeight="SemiBold" Foreground="#F1F5F9">
+                                                <TextBlock.Text>
+                                                    <MultiBinding Converter="{StaticResource LocKeyConverter}">
+                                                        <Binding Path="RoleNameKey" />
+                                                        <Binding Path="Revision" Source="{x:Static services:LocalizationService.Instance}" />
+                                                    </MultiBinding>
+                                                </TextBlock.Text>
+                                            </TextBlock>
+                                            <TextBlock FontSize="11" Foreground="#5EEAD4" Text="{DynamicResource Mix_Ready}" Visibility="{Binding Active, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                            <TextBlock FontSize="11" Foreground="#FDBA74" Text="{DynamicResource Mix_Disconnected}" Visibility="{Binding Active, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox ItemsSource="{Binding Targets}" DisplayMemberPath="Name" SelectedValuePath="Id"
+                                              SelectedValue="{Binding DeviceId, Mode=TwoWay}" Margin="0,8,0,5" AutomationProperties.Name="{Binding BusId}"/>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Width="80" Foreground="#CBD5E1" FontFamily="Consolas" FontSize="12" TextAlignment="Right" Text="{Binding VolumeDbText}"/>
+                                        <Slider Minimum="0" Maximum="1.5" Value="{Binding Volume, Mode=TwoWay}" AutomationProperties.Name="{Binding BusId}"/>
+                                    </DockPanel>
+                                    <ProgressBar Height="3" Maximum="1" Value="{Binding PeakLeft, Mode=OneWay}" Foreground="#5EEAD4" Background="#243248" BorderThickness="0"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+    <Grid Visibility="{Binding IsMatrixOpen, Converter={StaticResource InverseBoolToVisibilityConverter}}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -84,6 +198,10 @@
                            FontSize="11.5"
                            Foreground="#94A3B8"
                            Margin="0,0,0,8" />
+                <DockPanel Margin="0,0,0,10">
+                    <Button DockPanel.Dock="Right" Command="{Binding AssignSelectedAppCommand}" CommandParameter="{Binding SelectedItem, ElementName=ChannelPicker}" Style="{StaticResource StudioPrimaryButtonStyle}" Content="{DynamicResource Mix_Assign}" Margin="10,0,0,0"/>
+                    <ComboBox x:Name="ChannelPicker" ItemsSource="{Binding RoutingChannels}" DisplayMemberPath="Name" SelectedIndex="0"/>
+                </DockPanel>
                 <UniformGrid Rows="1" Columns="4">
                     <Button Style="{StaticResource StudioChipButtonStyle}"
                             Height="36"
@@ -190,12 +308,12 @@
                               BorderThickness="0">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="{DynamicResource Routing_ColApp}" Binding="{Binding EffectiveLabel}" IsReadOnly="True" Width="1.6*" />
-                            <DataGridTextColumn Header="{DynamicResource Routing_ColPid}" Binding="{Binding Pid}" IsReadOnly="True" Width="70" />
+                            <DataGridTextColumn Header="{DynamicResource Mix_Source}" Binding="{Binding CurrentDeviceName}" IsReadOnly="True" Width="1.5*" />
                             <DataGridTextColumn Header="{DynamicResource Routing_ColVolume}" Binding="{Binding Volume, StringFormat=P0}" IsReadOnly="True" Width="75" />
                             <DataGridTemplateColumn Header="{DynamicResource Routing_ColTargetDevice}" Width="1.8*">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <ComboBox MinHeight="30"
+                                        <ComboBox MinHeight="30" IsEnabled="{Binding IsCapture, Converter={StaticResource InverseBoolConverter}}"
                                                   Padding="8,4"
                                                   ItemsSource="{Binding DataContext.OutputDevices, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                   SelectedValue="{Binding TargetDeviceId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -208,7 +326,7 @@
                             <DataGridTemplateColumn Header="{DynamicResource Routing_ColLoopback}" Width="110">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <ui:ToggleSwitch IsChecked="{Binding LoopbackCapture, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                        <ui:ToggleSwitch IsEnabled="{Binding IsCapture, Converter={StaticResource InverseBoolConverter}}" IsChecked="{Binding LoopbackCapture, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                          Command="{Binding DataContext.RouteAppCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                          CommandParameter="{Binding}"
                                                          HorizontalAlignment="Center" />
@@ -303,4 +421,6 @@
             </Border>
         </Grid>
     </Grid>
+        </Grid>
+    </DockPanel>
 </UserControl>

@@ -5,6 +5,11 @@ namespace AtrisWave.Core.Services;
 
 public sealed class AppSettings
 {
+    public const int CurrentSettingsVersion = 2;
+
+    [JsonPropertyName("settings_version")]
+    public int SettingsVersion { get; set; } = CurrentSettingsVersion;
+
     [JsonPropertyName("auto_start_engine_on_logon")]
     public bool AutoStartEngineOnLogon { get; set; }
 
@@ -14,8 +19,11 @@ public sealed class AppSettings
     [JsonPropertyName("start_minimized_to_tray")]
     public bool StartMinimizedToTray { get; set; }
 
+    [JsonPropertyName("minimize_to_tray_on_close")]
+    public bool MinimizeToTrayOnClose { get; set; }
+
     [JsonPropertyName("keep_engine_running_on_exit")]
-    public bool KeepEngineRunningOnExit { get; set; } = true;
+    public bool KeepEngineRunningOnExit { get; set; }
 
     [JsonPropertyName("language")]
     public string Language { get; set; } = "en";
@@ -70,7 +78,17 @@ public sealed class AppSettingsService
                 }
 
                 string json = File.ReadAllText(_settingsPath);
-                return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+                AppSettings loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+                if (!json.Contains("\"settings_version\"", StringComparison.OrdinalIgnoreCase) ||
+                    loaded.SettingsVersion < AppSettings.CurrentSettingsVersion)
+                {
+                    loaded.SettingsVersion = AppSettings.CurrentSettingsVersion;
+                    loaded.KeepEngineRunningOnExit = false;
+                    loaded.MinimizeToTrayOnClose = false;
+                    Save(loaded);
+                }
+
+                return loaded;
             }
             catch
             {

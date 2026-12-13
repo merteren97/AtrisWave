@@ -19,6 +19,7 @@ namespace atriswave::dsp {
 
 /// Plain snapshot of all Microphone DSP parameters.
 struct MicDspParams {
+    std::uint32_t input_channel{0};
     float pre_gain_db{0.0f};
     bool bypass_all{false};
     bool direct_monitor{false};
@@ -64,6 +65,7 @@ struct MicDspParams {
 
 /// Lock-free atomic parameter bridge between control thread and RT audio thread.
 struct MicDspParamsAtomic {
+    std::atomic<std::uint32_t> input_channel{0};
     std::atomic<float> pre_gain_db{0.0f};
     std::atomic<bool> bypass_all{false};
     std::atomic<bool> direct_monitor{false};
@@ -109,6 +111,7 @@ struct MicDspParamsAtomic {
     std::atomic<std::uint64_t> version{1};
 
     void store(const MicDspParams& p) noexcept {
+        input_channel.store(p.input_channel, std::memory_order_relaxed);
         pre_gain_db.store(p.pre_gain_db, std::memory_order_relaxed);
         bypass_all.store(p.bypass_all, std::memory_order_relaxed);
         direct_monitor.store(p.direct_monitor, std::memory_order_relaxed);
@@ -147,6 +150,7 @@ struct MicDspParamsAtomic {
 
     [[nodiscard]] MicDspParams load() const noexcept {
         MicDspParams p;
+        p.input_channel = input_channel.load(std::memory_order_relaxed);
         p.pre_gain_db = pre_gain_db.load(std::memory_order_relaxed);
         p.bypass_all = bypass_all.load(std::memory_order_relaxed);
         p.direct_monitor = direct_monitor.load(std::memory_order_relaxed);
@@ -191,6 +195,12 @@ struct MicDspParamsAtomic {
 ///    -> DynamicsCompressor -> StereoReverb -> LookaheadLimiter.
 class MicPipeline final {
 public:
+    [[nodiscard]] static constexpr float select_input(std::uint32_t channel, float left, float right) noexcept {
+        if (channel == 1u) return right;
+        if (channel == 2u) return 0.5f * left + 0.5f * right;
+        return left;
+    }
+
     MicPipeline() {
         prepare(48000.0, 1024);
     }
@@ -362,13 +372,16 @@ public:
 
         peak_ = block_peak;
         rms_ = static_cast<float>(std::sqrt(block_sq_sum / static_cast<double>(num_frames)));
-        gain_reduction_db_ = (p.comp_enabled ? broadcast_comp_.gain_reduction_db() : 0.0f) +
-                             (p.limiter_enabled ? limiter_.gain_reduction_db() : 0.0f);
+        const float reduction = (p.comp_enabled ? broadcast_comp_.gain_reduction_db() : 0.0f) +
+                                (p.limiter_enabled ? limiter_.gain_reduction_db() : 0.0f);
+        gain_reduction_db_.store(p.bypass_all ? 0.0f : reduction, std::memory_order_relaxed);
     }
 
     [[nodiscard]] float peak() const noexcept { return peak_; }
     [[nodiscard]] float rms() const noexcept { return rms_; }
-    [[nodiscard]] float gain_reduction_db() const noexcept { return gain_reduction_db_; }
+    [[nodiscard]] float gain_reduction_db() const noexcept {
+        return gain_reduction_db_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] float mic_envelope() const noexcept { return mic_envelope_; }
     [[nodiscard]] SpectralDenoiser& denoiser() noexcept { return denoiser_; }
 
@@ -436,7 +449,7 @@ private:
     float env_release_coeff_{0.0f};
     float peak_{0.0f};
     float rms_{0.0f};
-    float gain_reduction_db_{0.0f};
+    std::atomic<float> gain_reduction_db_{0.0f};
     float mic_envelope_{0.0f};
 };
 

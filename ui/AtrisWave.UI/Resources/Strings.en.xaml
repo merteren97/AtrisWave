@@ -104,9 +104,9 @@
     <sys:String x:Key="Pro_RpcStopped">Stopped</sys:String>
 
     <sys:String x:Key="Health_Title">Audio Setup Check</sys:String>
-    <sys:String x:Key="Health_MissingA1">No Speaker/Headphone bound to A1, or Mic/Virtual Cable missing — click 1-Click Auto-Setup to bind Windows defaults.</sys:String>
+    <sys:String x:Key="Health_MissingA1">Check the headphones and microphone connections.</sys:String>
     <sys:String x:Key="Health_AllReady">Audio routing ready (A1 monitor &amp; Microphone active).</sys:String>
-    <sys:String x:Key="Health_AutoSetup">1-Click Auto-Setup</sys:String>
+    <sys:String x:Key="Health_AutoSetup">Auto connect</sys:String>
 
     <sys:String x:Key="Ch_AddChannel">Add Channel</sys:String>
     <sys:String x:Key="Ch_NewNameLabel">Channel Name</sys:String>
@@ -132,9 +132,9 @@
     <sys:String x:Key="Bus_B2_Name">B2 Stream Mix</sys:String>
     <sys:String x:Key="Bus_B2_Desc">Virtual Stream Mix (OBS)</sys:String>
 
-    <sys:String x:Key="Nav_Mixer">Mixer</sys:String>
+    <sys:String x:Key="Nav_Mixer">Daily mix</sys:String>
     <sys:String x:Key="Nav_MicStudio">Mic DSP</sys:String>
-    <sys:String x:Key="Nav_AppRouting">Routing</sys:String>
+    <sys:String x:Key="Nav_AppRouting">Audio matrix</sys:String>
     <sys:String x:Key="Nav_Soundboard">Soundboard</sys:String>
     <sys:String x:Key="Nav_ProAutomation">Pro &amp; API</sys:String>
 
@@ -184,14 +184,29 @@
     <sys:String x:Key="Mixer_StreamerMode">Advanced Multi-Output / Streamer Mode (A1/A2/B1/B2)</sys:String>
     <sys:String x:Key="Ch_BindAppLabel">Bind App (Optional)</sys:String>
 
+    <sys:String x:Key="Mic_InputChannel">Input channel</sys:String>
+    <sys:String x:Key="Mic_InputLeft">Left</sys:String>
+    <sys:String x:Key="Mic_InputRight">Right</sys:String>
+    <sys:String x:Key="Mic_InputMono">Left + right</sys:String>
+    <sys:String x:Key="Mic_DuckTargets">Duck game and media while speaking</sys:String>
+    <sys:String x:Key="Mic_MonitorProcessed">Processed audio</sys:String>
+    <sys:String x:Key="Mic_MonitorTip">Adjusts local listening on A1 only. B1 and B2 stay unchanged.</sys:String>
+    <sys:String x:Key="Mic_MonitorBusy">Routed to A1 in Mixer</sys:String>
+    <sys:String x:Key="Mic_MonitorBusyTip">Turn off the microphone’s A1 send in Mixer to enable independent monitoring.</sys:String>
+    <sys:String x:Key="Mic_B1">B1 · Discord</sys:String>
+    <sys:String x:Key="Mic_B2">B2 · OBS</sys:String>
+    <sys:String x:Key="Mic_B1Tip">Send the microphone to B1. Select AtrisWave Mic as the Discord input.</sys:String>
+    <sys:String x:Key="Mic_B2Tip">Send the microphone to B2. Select AtrisWave Stream Mix as the OBS input.</sys:String>
+    <sys:String x:Key="Mic_BypassTip">Bypass microphone effects for both monitoring and broadcast.</sys:String>
+    <sys:String x:Key="Mic_Makeup">Makeup</sys:String>
     <sys:String x:Key="Mic_PresetRaw">Raw / Clean</sys:String>
     <sys:String x:Key="Mic_PresetNatural">Natural &amp; Clear</sys:String>
     <sys:String x:Key="Mic_PresetPodcast">Podcast / Radio</sys:String>
     <sys:String x:Key="Mic_PresetDiscord">Discord / Gaming</sys:String>
     <sys:String x:Key="Mic_PresetReverb">Studio Reverb</sys:String>
-    <sys:String x:Key="Mic_ListenSelf">Listen to Myself (Monitor)</sys:String>
-    <sys:String x:Key="Mic_CompareAB">Compare Original / Processed (A/B)</sys:String>
-    <sys:String x:Key="Mic_ProMode">Pro Studio Mode</sys:String>
+    <sys:String x:Key="Mic_ListenSelf">A1 · Listen</sys:String>
+    <sys:String x:Key="Mic_CompareAB">Bypass effects</sys:String>
+    <sys:String x:Key="Mic_ProMode">Pro mode</sys:String>
     <sys:String x:Key="Mic_LiveLevel">Live Mic Level</sys:String>
     <sys:String x:Key="Mic_NoiseCleanup">Noise Cleanup</sys:String>
     <sys:String x:Key="Mic_NoiseOff">Off</sys:String>
@@ -199,7 +214,7 @@
     <sys:String x:Key="Mic_NoiseMedium">Medium</sys:String>
     <sys:String x:Key="Mic_NoiseStrong">Strong</sys:String>
     <sys:String x:Key="Mic_VoiceTone">Voice Tone</sys:String>
-    <sys:String x:Key="Mic_RumbleFilter">Rumble Filter (HPF)</sys:String>
+    <sys:String x:Key="Mic_RumbleFilter">EQ</sys:String>
     <sys:String x:Key="Mic_VolumeBalance">Volume Balance</sys:String>
     <sys:String x:Key="Mic_AutoLeveler">Auto-Leveler (Compressor)</sys:String>
     <sys:String x:Key="Mic_VoiceEffects">Voice Effects</sys:String>
@@ -218,10 +233,10 @@
     <sys:String x:Key="Routing_ColLoopback">Process Loopback</sys:String>
     <sys:String x:Key="Routing_NoSessions">No active audio sessions detected. Launch or connect the engine and click Refresh.</sys:String>
 
-    <sys:String x:Key="Driver_StatusActive">AtrisWaveVAD.sys Active (Zero-Copy Kernel Virtual Audio)</sys:String>
-    <sys:String x:Key="Driver_StatusBridge">Phase 1 Bridge Mode (WASAPI / VB-Cable / Process Loopback)</sys:String>
+    <sys:String x:Key="Driver_StatusActive">Virtual devices connected</sys:String>
+    <sys:String x:Key="Driver_StatusBridge">Local mode</sys:String>
     <sys:String x:Key="Driver_RefreshStatus">Check Driver</sys:String>
-    <sys:String x:Key="Driver_InstallBtn">Install Virtual Driver (Test-Sign)</sys:String>
+    <sys:String x:Key="Driver_InstallBtn">Install driver</sys:String>
     <sys:String x:Key="Driver_SetSystemDefault">Use AtrisWave System as Default</sys:String>
     <sys:String x:Key="Driver_RestoreDefault">Restore Physical Default</sys:String>
     <sys:String x:Key="Driver_DiscordObsGuide">Routing Tip: Windows Output → AtrisWave System · Discord Input → AtrisWave Mic (DSP) · Discord Output → AtrisWave Chat · OBS Audio → AtrisWave Stream Mix.</sys:String>
@@ -248,7 +263,7 @@
     <sys:String x:Key="Mixer_NoOutputDevices">No speakers or headphones detected. Check engine status or click Refresh.</sys:String>
     <sys:String x:Key="Mixer_NoInputDevices">No microphones detected. Check Windows privacy/sound settings or click Refresh.</sys:String>
 
-    <sys:String x:Key="Mic_ActiveDeviceLabel">Active Mic:</sys:String>
+    <sys:String x:Key="Mic_ActiveDeviceLabel">Microphone</sys:String>
     <sys:String x:Key="Knob_Gate">Gate</sys:String>
     <sys:String x:Key="Knob_Ratio">Ratio</sys:String>
     <sys:String x:Key="Knob_Monitor">Monitor</sys:String>
@@ -273,7 +288,7 @@
     <sys:String x:Key="Settings_KeepEngineRunning">Keep Audio Engine running when closing app</sys:String>
     <sys:String x:Key="Settings_KeepEngineRunningDesc">Preserves live audio routing and mic DSP after exiting the UI</sys:String>
 
-    <sys:String x:Key="Mixer_ConsoleSubtitle">Drag active apps between virtual channels to isolate Game, Chat, Media, and Mic audio</sys:String>
+    <sys:String x:Key="Mixer_ConsoleSubtitle">Adjust a channel or drop an application.</sys:String>
     <sys:String x:Key="Mixer_AppsToRoute">Apps to be routed</sys:String>
     <sys:String x:Key="Mixer_Apps">Apps</sys:String>
     <sys:String x:Key="Mixer_NoActiveApps">No active playback apps</sys:String>
@@ -289,4 +304,31 @@
     <sys:String x:Key="Mixer_PlaybackLabel">Playback</sys:String>
     <sys:String x:Key="Mixer_MicInputLabel">Input Device</sys:String>
     <sys:String x:Key="Mixer_UnbindAppTooltip">Return app to Master / System</sys:String>
+    <sys:String x:Key="Settings_MinimizeOnClose">Minimize to system tray when closing window</sys:String>
+    <sys:String x:Key="Settings_MinimizeOnCloseDesc">When off (default), closing the window exits AtrisWave and stops the background audio engine completely</sys:String>
+    <sys:String x:Key="Mixer_DriverMissingBanner">Virtual devices unavailable. Local inputs and outputs are still available.</sys:String>
+    <sys:String x:Key="Mixer_BridgeModeShort">Bridge Mode (No Virtual Driver)</sys:String>
+    <sys:String x:Key="Mix_RequestFailed">Engine did not confirm the request.</sys:String>
+    <sys:String x:Key="Mix_Disconnected">Disconnected</sys:String>
+    <sys:String x:Key="Mix_CreateFailed">Channel creation failed. Check the engine and available virtual devices.</sys:String>
+    <sys:String x:Key="Mix_PackageMissing">This build does not include a signed driver package.</sys:String>
+    <sys:String x:Key="Mix_Reboot">Restart Windows to activate the driver.</sys:String>
+    <sys:String x:Key="Mix_InstallFailed">Driver installation failed. Check the signature and permissions.</sys:String>
+    <sys:String x:Key="Mix_NotReady">Virtual devices unavailable. Restart the engine.</sys:String>
+    <sys:String x:Key="Mix_SelectApp">Select a playback application.</sys:String>
+    <sys:String x:Key="Mix_Console">Console</sys:String>
+    <sys:String x:Key="Mix_Matrix">Routing matrix</sys:String>
+    <sys:String x:Key="Mix_Apps">Application rules</sys:String>
+    <sys:String x:Key="Mix_Unconfirmed">Mic status unknown</sys:String>
+    <sys:String x:Key="Mix_Pending">Applying…</sys:String>
+    <sys:String x:Key="Mix_Source">Source</sys:String>
+    <sys:String x:Key="Mix_Ready">Connected</sys:String>
+    <sys:String x:Key="Mix_Assign">Assign</sys:String>
+    <sys:String x:Key="Mix_Mute">Mute</sys:String>
+    <sys:String x:Key="Mix_Muted">Muted</sys:String>
+    <sys:String x:Key="Mix_Sends">Enabled sends</sys:String>
+    <sys:String x:Key="Mix_NoSource">Waiting for source</sys:String>
+    <sys:String x:Key="Mix_MatrixHint">Each row is a source. Checked sends deliver audio only to connected outputs.</sys:String>
+    <sys:String x:Key="Mix_Feedback">Chat audio is being sent back to microphone output B1.</sys:String>
+    <sys:String x:Key="Mix_None">No output selected</sys:String>
 </ResourceDictionary>

@@ -275,7 +275,14 @@ public partial class MainWindow : Window
         if (Application.Current is App app && !app.IsExiting)
         {
             e.Cancel = true;
-            Hide();
+            if (_viewModel.MinimizeToTrayOnClose)
+            {
+                Hide();
+            }
+            else
+            {
+                _ = app.ExitApplicationAsync();
+            }
             return;
         }
 

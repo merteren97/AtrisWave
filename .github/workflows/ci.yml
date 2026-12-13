@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   build-engine:
-    name: Build & Test C++20 Engine
+    name: Build & Test Engine, UI and Headless Integration
     runs-on: windows-latest
     defaults:
       run:
@@ -37,6 +37,30 @@ jobs:
 
       - name: Run Engine Tests (CTest)
         run: ctest --preset msvc-release --output-on-failure
+
+      - name: Test driver package preflight in Windows PowerShell 5.1
+        working-directory: driver/tests
+        shell: powershell
+        run: .\test-package.ps1
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        working-directory: ui
+        run: dotnet restore AtrisWave.sln
+
+      - name: Build UI Solution (Release)
+        working-directory: ui
+        run: dotnet build AtrisWave.sln --configuration Release --no-restore
+
+      - name: Run UI, Core and isolated headless engine tests
+        working-directory: ui
+        env:
+          ATRISWAVE_TEST_ENGINE: '${{ github.workspace }}\engine\build\msvc-release\AtrisWaveEngine.exe'
+        run: dotnet test AtrisWave.sln --configuration Release --no-build --verbosity normal
 
   build-plugin-host:
     name: Build & Test C++20 Plugin Host
@@ -63,28 +87,3 @@ jobs:
 
       - name: Run Plugin Host Tests (CTest)
         run: ctest --preset msvc-release --output-on-failure
-
-  build-ui:
-    name: Build & Test .NET 10 WPF UI
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up .NET 10 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore dependencies
-        run: dotnet restore ui/AtrisWave.sln
-
-      - name: Build UI Solution (Release)
-        run: dotnet build ui/AtrisWave.sln --configuration Release --no-restore
-
-      - name: Run UI & Core Tests
-        run: dotnet test ui/AtrisWave.sln --configuration Release --no-build --verbosity normal

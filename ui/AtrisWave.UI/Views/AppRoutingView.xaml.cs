@@ -18,8 +18,11 @@ public partial class AppRoutingView : UserControl
     private void OnSessionDeviceSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (DataContext is MainViewModel vm &&
-            sender is FrameworkElement { DataContext: AudioSessionInfo session })
+            sender is ComboBox { DataContext: AudioSessionInfo session, SelectedItem: AudioDeviceInfo device } combo &&
+            (combo.IsDropDownOpen || combo.IsKeyboardFocusWithin))
         {
+            session.TargetDeviceId = device.Id;
+            session.LoopbackCapture = false;
             vm.RouteAppCommand.Execute(session);
         }
     }

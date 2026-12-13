@@ -26,6 +26,7 @@ struct ChannelConfig {
 };
 
 struct MicDspConfig {
+    uint32_t input_channel{0}; // 0 left/mono, 1 right, 2 stereo average
     bool bypass_all{false};
     bool direct_monitor{false};
     bool monitor_processed{true};
@@ -47,7 +48,7 @@ struct MicDspConfig {
     float comp_ratio{2.5f};
     float comp_makeup_db{1.5f};
     bool ducking_enabled{false};
-    float ducking_depth_db{-6.0f};
+    float ducking_depth_db{-12.0f};
     bool reverb_enabled{false};
     float reverb_wet{0.15f};
     float reverb_room{0.4f};
@@ -59,36 +60,7 @@ struct MicDspConfig {
     float limiter_ceiling_db{-1.0f};
 };
 
-struct DynamicChannelInfo {
-    uint32_t channel_id{0};
-    std::string name;
-    std::string source_type{"app_group"};
-    std::string device_id;
-    std::string color{"#6366F1"};
-    bool is_system{false};
-    float volume{1.0f};
-    bool muted{false};
-    bool solo{false};
-    float pan{0.0f};
-    bool send_a1{false};
-    bool send_a2{false};
-    bool send_b1{false};
-    bool send_b2{false};
-    std::vector<std::string> bound_apps;
-    bool echo_locked_a1_a2{false};
-};
-
-struct OutputBusInfo {
-    std::string bus_id;
-    std::string role;
-    std::string name;
-    std::string device_id;
-    std::string device_name;
-    bool is_virtual{false};
-    float volume{1.0f};
-    bool muted{false};
-    bool active{false};
-};
+[[nodiscard]] std::string serialize_mic_cfg_json(const MicDspConfig& cfg);
 
 struct ChannelDspConfig {
     uint32_t channel_id{0};
@@ -110,6 +82,41 @@ struct ChannelDspConfig {
     float comp_makeup_db{0.0f};
     int32_t duck_source_id{-1};
     float duck_depth_db{-12.0f};
+    bool mix_only{false};
+};
+
+struct DynamicChannelInfo {
+    uint32_t channel_id{0};
+    std::string name;
+    std::string source_type{"app_group"};
+    std::string device_id;
+    std::string color{"#6366F1"};
+    bool is_system{false};
+    float volume{1.0f};
+    bool muted{false};
+    bool solo{false};
+    float pan{0.0f};
+    bool send_a1{false};
+    bool send_a2{false};
+    bool send_b1{false};
+    bool send_b2{false};
+    std::vector<std::string> bound_apps;
+    bool echo_locked_a1_a2{false};
+    ChannelDspConfig dsp_config{};
+    bool source_ready{false};
+    float chatmix{0.f};
+};
+
+struct OutputBusInfo {
+    std::string bus_id;
+    std::string role;
+    std::string name;
+    std::string device_id;
+    std::string device_name;
+    bool is_virtual{false};
+    float volume{1.0f};
+    bool muted{false};
+    bool active{false};
 };
 
 struct V2CommandResult {
@@ -164,6 +171,7 @@ public:
         [[nodiscard]] virtual std::vector<audio::AudioSessionInfo> list_sessions() = 0;
         [[nodiscard]] virtual bool set_channel(const ChannelConfig& cfg) = 0;
         [[nodiscard]] virtual bool set_mic_dsp(const MicDspConfig& cfg) = 0;
+        [[nodiscard]] virtual MicDspConfig get_mic_dsp() { return {}; }
         [[nodiscard]] virtual bool select_devices(const std::string& input_id,
                                                   const std::string& monitor_id,
                                                   const std::string& output_id) = 0;

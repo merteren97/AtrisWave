@@ -8,6 +8,9 @@ namespace AtrisWave.Core.Models;
 /// </summary>
 public sealed class OutputBusModel : ObservableObject
 {
+    [JsonIgnore]
+    public System.Collections.ObjectModel.ObservableCollection<AudioDeviceInfo> Targets { get; } = [];
+
     private string _deviceId = string.Empty;
     private string _deviceName = string.Empty;
     private bool _isVirtual;

@@ -131,12 +131,6 @@ NTSTATUS AtrisWaveStartDevice(
             InterlockedExchange(&g_atriswave_ctx.initialized, 0);
             return init_st;
         }
-        init_st = AtrisWaveCreateControlDevice(device_object->DriverObject, &g_atriswave_ctx);
-        if (!NT_SUCCESS(init_st)) {
-            AtrisWaveCleanupEndpoints(&g_atriswave_ctx);
-            InterlockedExchange(&g_atriswave_ctx.initialized, 0);
-            return init_st;
-        }
     }
 
     PRESOURCELIST empty_res = resource_list;
@@ -161,6 +155,10 @@ NTSTATUS AtrisWaveStartDevice(
         created_empty->Release();
     }
 
+    // A successful bridge probe must imply that every PortCls pair registered.
+    if (NT_SUCCESS(status)) {
+        status = AtrisWaveCreateControlDevice(device_object->DriverObject, &g_atriswave_ctx);
+    }
     return status;
 }
 

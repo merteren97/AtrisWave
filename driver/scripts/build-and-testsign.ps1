@@ -10,6 +10,9 @@
 .PARAMETER Platform
     Target architecture: x64 or ARM64 (default: x64).
 
+.PARAMETER TestSign
+    Explicitly sign a test VM build. The default build never creates certificates.
+
 .PARAMETER Install
     Installs the test certificate into TrustedRoot/TrustedPublisher and installs
     ROOT\AtrisWaveVAD via devcon/pnputil (requires Administrator + testsigning on).
@@ -25,6 +28,7 @@ param(
     [ValidateSet("x64", "ARM64")]
     [string]$Platform = "x64",
 
+    [switch]$TestSign,
     [switch]$Install,
     [switch]$Uninstall
 )
@@ -118,7 +122,7 @@ $IncSrc   = "$DriverRoot\src"
 $LibKm    = "$KitBase\Lib\$WdkVer\km\$Platform"
 
 $vcvars   = Find-VcVars64
-$optFlags = if ($Configuration -eq "Debug") { "/Od /Zi /DDBG=1" } else { "/O2 /Oi /DNDEBUG" }
+$optFlags = if ($Configuration -eq "Debug") { "/Od /Z7 /DDBG=1" } else { "/O2 /Oi /Z7 /DNDEBUG" }
 $archDef  = if ($Platform -eq "ARM64") { "/D_ARM64_=1" } else { "/D_AMD64_=1 /DAMD64" }
 $machine  = if ($Platform -eq "ARM64") { "ARM64" } else { "X64" }
 
@@ -138,7 +142,7 @@ foreach ($src in $sources) {
     $clCmds += "cl.exe /nologo /c /X /kernel /std:c++20 /W4 /WX /GS /GR- /EHs-c- /Zl $optFlags /DPOOL_NX_OPTIN=1 /DNTDDI_VERSION=0x0A000008 /D_WIN32_WINNT=0x0A00 $archDef /I`"$IncKm`" /I`"$IncKmCrt`" /I`"$IncSh`" /I`"$IncApp`" /I`"$IncSrc`" /Fo`"$obj`" `"$src`""
 }
 
-$linkCmd = "link.exe /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:$machine /NODEFAULTLIB /ENTRY:DriverEntry /INTEGRITYCHECK /OPT:REF /OPT:ICF /MERGE:_TEXT=.text /OUT:`"$SysPath`" $($objs -join ' ') `"$LibKm\portcls.lib`" `"$LibKm\stdunk.lib`" `"$LibKm\ksguid.lib`" `"$LibKm\wdmsec.lib`" `"$LibKm\ntoskrnl.lib`" `"$LibKm\hal.lib`" `"$LibKm\BufferOverflowFastFailK.lib`" `"$LibKm\libcntpr.lib`""
+$linkCmd = "link.exe /nologo /DRIVER /DEBUG:FULL /PDBALTPATH:AtrisWaveVAD.pdb /SUBSYSTEM:NATIVE,10.00 /MACHINE:$machine /NODEFAULTLIB /ENTRY:DriverEntry /INTEGRITYCHECK /OPT:REF /OPT:ICF /MERGE:_TEXT=.text /OUT:`"$SysPath`" $($objs -join ' ') `"$LibKm\portcls.lib`" `"$LibKm\stdunk.lib`" `"$LibKm\ksguid.lib`" `"$LibKm\wdmsec.lib`" `"$LibKm\ntoskrnl.lib`" `"$LibKm\hal.lib`" `"$LibKm\BufferOverflowFastFailK.lib`" `"$LibKm\libcntpr.lib`""
 
 $fullBatch = "`"$vcvars`" >nul && " + ($clCmds -join " && ") + " && " + $linkCmd
 cmd.exe /c $fullBatch
@@ -155,10 +159,15 @@ if ($inf2cat) {
     $osTarget = if ($Platform -eq "ARM64") { "10_VB_ARM64,ServerFE_ARM64" } else { "10_VB_X64,ServerFE_X64" }
     & $inf2cat /driver:"$OutDir" /os:$osTarget
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "inf2cat returned exit code $LASTEXITCODE (continuing)."
+        throw "inf2cat returned exit code $LASTEXITCODE."
     }
 } else {
-    Write-Warning "inf2cat.exe not found; skipping .cat generation."
+    throw "inf2cat.exe not found. Install the WDK catalog tools."
+}
+if (-not (Test-Path -LiteralPath $CatPath -PathType Leaf)) { throw "Missing driver catalog: $CatPath" }
+if (-not ($TestSign -or $Install)) {
+    Write-Host "Unsigned build complete. This output is not installable or ready for distribution: $OutDir"
+    return
 }
 
 Write-Host "[3/4] Test-signing .sys / .cat (if running elevated or cert exists)..." -ForegroundColor Cyan
@@ -176,17 +185,25 @@ if ($signtool -and $isAdmin) {
             -NotAfter (Get-Date).AddYears(3)
         Write-Host "Created test-signing cert: $($cert.Thumbprint)" -ForegroundColor Green
     }
-    & $signtool sign /fd SHA256 /s My /n "AtrisWave Test Signing Certificate" $SysPath
+    & $signtool sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint $SysPath
     if ($LASTEXITCODE -ne 0) { throw "signtool failed on $SysPath" }
+    # Rebuild the catalog against the final test-signed binary.
+    & $inf2cat /driver:"$OutDir" /os:$osTarget
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $CatPath -PathType Leaf)) {
+        throw "Catalog regeneration failed after signing the binary."
+    }
     if (Test-Path $CatPath) {
-        & $signtool sign /fd SHA256 /s My /n "AtrisWave Test Signing Certificate" $CatPath
+        & $signtool sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint $CatPath
         if ($LASTEXITCODE -ne 0) { throw "signtool failed on $CatPath" }
     }
-} elseif (-not $isAdmin) {
-    Write-Host "Not elevated; skipping Cert:\LocalMachine\My test-signing. Run with Administrator + -Install to sign & install." -ForegroundColor Yellow
+    $cerOut = Join-Path $OutDir "AtrisWaveTest.cer"
+    Export-Certificate -Cert $cert -FilePath $cerOut -Force | Out-Null
+    Write-Host "Exported test certificate: $cerOut" -ForegroundColor Green
+} else {
+    throw "Test signing requires signtool and an elevated test VM."
 }
 
-Write-Host "[4/4] Driver package ready in: $OutDir" -ForegroundColor Green
+Write-Host "[4/4] Test VM package ready in: $OutDir" -ForegroundColor Green
 
 if ($Install) {
     if (-not $isAdmin) {

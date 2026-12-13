@@ -1,5 +1,6 @@
 #include <atriswave/audio/audio_engine.hpp>
 #include <atriswave/audio/failsafe_watchdog.hpp>
+#include <atriswave/audio/mixer_state.hpp>
 #include <atriswave/audio/wasapi_devices.hpp>
 #include <atriswave/dsp/convolution_reverb.hpp>
 #include <atriswave/dsp/dynamic_mixer.hpp>
@@ -159,6 +160,36 @@ void test_dynamic_mixer_bus_routing_limiter_and_ducking() {
     ATRIS_CHECK(ch_meters[0].gain_reduction_db > 1.0f, "Ch0 sidechain ducking GR > 1 dB");
 }
 
+void test_output_mute_includes_auxiliary_sources() {
+    atriswave::dsp::DynamicMixer mixer;
+    mixer.prepare(48000.0);
+    mixer.set_channel_active(1, true);
+    mixer.set_channel_mix(1, 1.0f, false, false, 0.0f);
+    std::array<const float*, atriswave::dsp::kDynamicMaxChannels> inputs{};
+    std::array<float, 480> monitor{};
+    monitor.fill(0.25f);
+    std::array<std::array<float, 480>, 4> left{}, right{};
+    std::array<float*, 4> l{}, r{};
+    for (size_t b = 0; b < 4; ++b) {
+        l[b] = left[b].data();
+        r[b] = right[b].data();
+        if (b >= 2) left[b].fill(0.5f);
+    }
+    mixer.process(inputs, inputs, l, r, 480, true, monitor.data(), monitor.data());
+    ATRIS_CHECK(left[0].back() > 0 && left[2].back() > 0 && left[3].back() > 0, "Monitor and pads audible");
+    for (size_t b = 0; b < 4; ++b) mixer.set_bus_mix(b, 1.0f, true);
+    mixer.process(inputs, inputs, l, r, 480, true, monitor.data(), monitor.data());
+    for (size_t b = 0; b < 4; ++b) {
+        for (size_t i = 0; i < 480; ++i) {
+            ATRIS_CHECK(left[b][i] == 0 && right[b][i] == 0, "Muted bus blocks even delayed samples");
+        }
+    }
+    mixer.set_bus_mix(0, 1.0f, false);
+    mixer.set_channel_mix(1, 1.0f, true, false, 0.0f);
+    mixer.process(inputs, inputs, l, r, 480, true, monitor.data(), monitor.data());
+    for (float sample : left[0]) ATRIS_CHECK(sample == 0, "Mic mute also silences sidetone");
+}
+
 void test_engine_v2_channels_feedback_and_echo_lock() {
     auto engine_ptr = std::make_unique<atriswave::AudioEngine>();
     auto& engine = *engine_ptr;
@@ -191,9 +222,12 @@ void test_engine_v2_channels_feedback_and_echo_lock() {
                 "ProcessLoopback B2 Stream Mix allowed");
 
     // 4. Direct ID feedback loop rejection
-    const auto bus_bind = engine.bind_output_bus("A1", "{mock-device-id}", 1.0f, false);
+    ATRIS_CHECK(!engine.bind_output_bus("A1", "{invalid-device}", 1.0f, false).ok, "Invalid output fails");
+    ATRIS_CHECK(!engine.set_system_default_virtual(true).ok, "Headless mode cannot change Windows defaults");
+    ATRIS_CHECK(initial_channels[1].muted, "Microphone starts muted without a saved state");
+    const auto bus_bind = engine.bind_output_bus("A1", "mock:device", 1.0f, false);
     ATRIS_CHECK(bus_bind.ok, "Bound A1 to mock device");
-    const auto loop_src = engine.bind_channel_source(created.channel_id, "hardware_input", "{mock-device-id}");
+    const auto loop_src = engine.bind_channel_source(created.channel_id, "hardware_input", "mock:device");
     // Note: created channel has send_a1 == true, so binding its source to {mock-device-id} must reject!
     ATRIS_CHECK(!loop_src.ok && loop_src.error == "feedback_loop_detected",
                 "Direct device ID feedback loop rejected");
@@ -212,6 +246,35 @@ void test_engine_v2_channels_feedback_and_echo_lock() {
     ATRIS_CHECK(engine.delete_channel(created.channel_id).ok, "Deleted dynamic channel");
     engine.stop();
     CloseHandle(evt);
+}
+
+void test_mixer_state_roundtrip() {
+    atriswave::audio::MixerState state;
+    state.mic_json = R"({"direct_monitor":true})";
+    state.microphone = "mock:mic";
+    state.balance = -0.25f;
+    state.buses[2].muted = true;
+    for (uint32_t id : {0u, 1u, 7u}) {
+        auto& entry = state.channels.emplace_back();
+        entry.info.channel_id = id;
+        if (id == 7) entry.vad_slot = 10;
+        entry.info.name = "Voice \"mix\"";
+        entry.info.source_type = id == 1 ? "hardware_input" : "app_group";
+        entry.info.muted = id == 1;
+        entry.info.send_b2 = id != 1;
+        entry.info.dsp_config.eq_low_db = 3.5f;
+        entry.gains[3] = 0.75f;
+    }
+    const auto json = atriswave::audio::encode_state(state);
+    const auto restored = atriswave::audio::decode_state(json);
+    ATRIS_CHECK(restored && restored->channels.size() == 3, "State decodes");
+    if (!restored || restored->channels.size() != 3) return;
+    ATRIS_CHECK(restored->channels[1].info.dsp_config.muted && !restored->channels[1].info.send_b2,
+                "Mic mute and send retained");
+    ATRIS_CHECK(restored->channels[2].info.channel_id == 7 && restored->channels[2].vad_slot == 10 && restored->channels[2].gains[3] == .75f &&
+                restored->channels[2].info.dsp_config.eq_low_db == 3.5f && restored->buses[2].muted &&
+                restored->balance == -.25f, "Sparse IDs, DSP, sends, bus mute and ChatMix retained");
+    ATRIS_CHECK(!atriswave::audio::decode_state(json.substr(0, json.size()-1)), "Truncated state rejected");
 }
 
 void test_failsafe_watchdog_roundtrip() {
@@ -440,9 +503,9 @@ void test_convolution_reverb_precomputed_presets_and_bus_mix() {
     auto engine_ptr = std::make_unique<atriswave::AudioEngine>();
     HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ATRIS_CHECK(engine_ptr->start(evt, true), "AudioEngine headless start for bus mix test");
-    const auto bind1 = engine_ptr->bind_output_bus("A1", "{mock-idempotent-bus}", 1.0f, false);
+    const auto bind1 = engine_ptr->bind_output_bus("A1", "mock:idempotent-bus", 1.0f, false);
     ATRIS_CHECK(bind1.ok, "Initial bind_output_bus succeeds");
-    const auto bind_idem = engine_ptr->bind_output_bus("A1", "{mock-idempotent-bus}", 0.5f, true);
+    const auto bind_idem = engine_ptr->bind_output_bus("A1", "mock:idempotent-bus", 0.5f, true);
     ATRIS_CHECK(bind_idem.ok, "Idempotent bind_output_bus succeeds without deadlock");
     const auto mix_res = engine_ptr->set_output_bus_mix("a1", 0.65f, true);
     ATRIS_CHECK(mix_res.ok && mix_res.bus_id == "A1" && std::fabs(mix_res.volume - 0.65f) < 1e-4f && mix_res.muted,
@@ -456,9 +519,12 @@ void test_convolution_reverb_precomputed_presets_and_bus_mix() {
 } // namespace
 
 int main() {
+    SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     test_telemetry_v3_layout_and_roundtrip();
     test_dynamic_mixer_bus_routing_limiter_and_ducking();
     test_engine_v2_channels_feedback_and_echo_lock();
+    test_output_mute_includes_auxiliary_sources();
+    test_mixer_state_roundtrip();
     test_failsafe_watchdog_roundtrip();
     test_spectrum_analyzer();
     test_soundboard_wav_decode_and_playback();

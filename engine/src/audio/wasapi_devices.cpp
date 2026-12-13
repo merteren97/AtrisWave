@@ -112,6 +112,24 @@ void enumerate_flow(IMMDeviceEnumerator* enumerator,
 
 } // namespace
 
+std::string WasapiDeviceEnumerator::setup_endpoint(const std::vector<AudioDeviceInfo>& devices, bool capture) {
+    const AudioDeviceInfo* physical = nullptr;
+    const AudioDeviceInfo* fallback = nullptr;
+    for (const auto& d : devices) {
+        if (d.is_capture != capture || d.id.empty()) continue;
+        const auto name = to_lower_ascii(d.name);
+        if (name.find("atriswave") != std::string::npos) continue;
+        // A Sonar default represents a configured user mix. Arbitrary virtual
+        // cables can feed back into our outputs, so retain their lower priority.
+        if (d.is_default && (!d.is_virtual || name.find("steelseries sonar") != std::string::npos))
+            return d.id;
+        if (!d.is_virtual && !physical) physical = &d;
+        if (d.is_default) fallback = &d;
+    }
+    if (physical) return physical->id;
+    return fallback ? fallback->id : std::string{};
+}
+
 bool WasapiDeviceEnumerator::is_virtual_device_name(std::string_view name) noexcept {
     const std::string lower = to_lower_ascii(name);
     return lower.find("cable input") != std::string::npos ||

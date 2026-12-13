@@ -13,11 +13,15 @@
 
 .PARAMETER SelfContained
     Publish AtrisWave.UI as self-contained win-x64 (default: false / framework-dependent).
+
+.PARAMETER SignedDriverDir
+    Optional directory with the Microsoft-signed x64 INF, SYS and CAT files.
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
-    [switch]$SelfContained
+    [switch]$SelfContained,
+    [string]$SignedDriverDir
 )
 
 Set-StrictMode -Version Latest
@@ -133,6 +137,12 @@ Invoke-Step 'Copy Native Binaries & Docs to Staging Directory' {
     Copy-Item -Path $PluginHostExe -Destination $StagingDir -Force
     Copy-Item -Path (Join-Path $RepoRoot 'LICENSE')   -Destination $StagingDir -Force
     Copy-Item -Path (Join-Path $RepoRoot 'README.md') -Destination $StagingDir -Force
+
+    if ($SignedDriverDir) {
+        & (Join-Path $RepoRoot 'driver\scripts\stage-vad.ps1') -DriverDir $SignedDriverDir -StagingDir $StagingDir
+    } else {
+        Write-Warning 'No signed driver supplied. This bundle excludes the native driver.'
+    }
 }
 
 Write-Host "`n[OK] Release staged at: $StagingDir" -ForegroundColor Green

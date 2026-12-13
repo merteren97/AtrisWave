@@ -19,6 +19,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -52,6 +54,7 @@ public:
     [[nodiscard]] std::vector<audio::AudioSessionInfo> list_sessions() override;
     [[nodiscard]] bool set_channel(const ChannelConfig& cfg) override;
     [[nodiscard]] bool set_mic_dsp(const MicDspConfig& cfg) override;
+    [[nodiscard]] MicDspConfig get_mic_dsp() override;
     [[nodiscard]] bool select_devices(const std::string& input_id,
                                       const std::string& monitor_id,
                                       const std::string& output_id) override;
@@ -120,6 +123,9 @@ private:
     struct ChannelRuntime {
         bool occupied{false};
         DynamicChannelInfo info{};
+        ChannelDspConfig dsp_config{};
+        std::array<float, 4> send_gains{1.f, 1.f, 1.f, 1.f};
+        std::string desired_input_id;
         std::string pair_group;
         SpscRingBuffer<StereoFrame, 4096> input_ring;
         dsp::AdaptivePllResampler pll_l;
@@ -133,12 +139,14 @@ private:
         float last_in_r{0.0f};
         std::atomic<bool> stream_active{false};
         std::atomic<int32_t> vad_endpoint_id{-1};
-        audio::WasapiStream capture_stream;
+        std::unique_ptr<audio::WasapiStream> capture_stream{std::make_unique<audio::WasapiStream>()};
+        std::atomic<audio::WasapiStream*> active_capture{nullptr};
         audio::ProcessLoopbackCapture loopback_capture;
     };
 
     struct OutputBusRuntime {
         OutputBusInfo info{};
+        std::string desired_output_id;
         std::string pair_group;
         SpscRingBuffer<StereoFrame, 4096> output_ring;
         dsp::AdaptivePllResampler pll_l;
@@ -149,14 +157,20 @@ private:
         float last_out_l{0.0f};
         float last_out_r{0.0f};
         std::atomic<bool> stream_active{false};
-        audio::WasapiStream render_stream;
+        std::unique_ptr<audio::WasapiStream> render_stream{std::make_unique<audio::WasapiStream>()};
+        std::atomic<audio::WasapiStream*> active_render{nullptr};
     };
 
     void init_default_slots();
     void setup_vad_bridge_if_installed();
     [[nodiscard]] int32_t allocate_vad_render_slot_locked(const std::string& channel_name) const;
     [[nodiscard]] static std::string find_vad_mmdevice_id(uint32_t endpoint_id);
-    static void route_process_instances_to_device(const std::string& process_name, const std::string& target_device_id);
+    bool route_process_instances_to_device(const std::string& process_name, const std::string& target_device_id);
+    bool start_loopback_locked(uint32_t channel_id, uint32_t pid);
+    V2CommandResult create_channel_at(const std::string& name, const std::string& source_type,
+                                      const std::string& color, uint32_t preferred_id, int32_t preferred_slot = -1);
+    V2CommandResult bind_input_locked(uint32_t channel_id, const std::string& source_type, const std::string& device_id);
+    V2CommandResult bind_output_locked(size_t bus_idx, const std::string& device_id, float volume, bool muted);
     void master_clock_loop();
     void process_master_tick(size_t frames) noexcept;
     void wait_for_master_tick_quiesce() noexcept;
@@ -221,7 +235,8 @@ private:
 
     mutable std::mutex config_mutex_;
     MicDspConfig current_mic_cfg_{};
-    audio::RoutingRulesStore routing_rules_;
+    audio::RoutingRulesStore routing_rules_{std::filesystem::path{}};
+    std::map<std::string, MicDspConfig> test_presets_;
     audio::FailsafeWatchdog failsafe_;
     audio::DriverBridgeClient vad_client_;
     std::atomic<bool> vad_b1_active_{false};

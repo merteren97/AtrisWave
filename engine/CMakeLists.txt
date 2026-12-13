@@ -1,12 +1,24 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(AtrisWaveEngine VERSION 0.1.0 LANGUAGES CXX)
+project(AtrisWaveEngine VERSION 0.1.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 enable_testing()
+
+# Explicit opt-in only. Never open live devices in CTest or CI.
+add_executable(atriswave_device_probe EXCLUDE_FROM_ALL tests/device_probe.cpp)
+target_link_libraries(atriswave_device_probe PRIVATE atriswave_engine_core)
+
+# Standalone guest test. A clean Windows image need not have the VC runtime.
+add_executable(atriswave_vad_probe EXCLUDE_FROM_ALL tests/vad_probe.cpp
+    src/audio/driver_bridge.cpp src/audio/wasapi_devices.cpp src/audio/wasapi_stream.cpp)
+target_include_directories(atriswave_vad_probe PRIVATE include ../shared/include)
+target_compile_definitions(atriswave_vad_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(atriswave_vad_probe PRIVATE avrt ole32 uuid propsys windowsapp)
+set_property(TARGET atriswave_vad_probe PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../shared" "${CMAKE_CURRENT_BINARY_DIR}/shared")
 
@@ -18,6 +30,7 @@ add_library(atriswave_engine_core STATIC
     src/audio/process_loopback.cpp
     src/audio/app_router.cpp
     src/audio/config_store.cpp
+    src/audio/mixer_state.cpp
     src/audio/routing_rules.cpp
     src/audio/driver_bridge.cpp
     src/audio/failsafe_watchdog.cpp
@@ -32,6 +45,7 @@ target_include_directories(atriswave_engine_core
 target_link_libraries(atriswave_engine_core
     PUBLIC
         atriswave::shared
+        windowsapp.lib
         avrt.lib
         advapi32.lib
         ole32.lib

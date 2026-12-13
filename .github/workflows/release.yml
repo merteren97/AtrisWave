@@ -7,12 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag / version (e.g. v0.1.4)'
+        description: 'Release tag / version (e.g. v0.1.5)'
         required: true
-        default: 'v0.1.4'
+        default: 'v0.1.5'
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release-windows-x64:
@@ -62,13 +63,30 @@ jobs:
           cmake --build --preset msvc-release
           ctest --preset msvc-release --output-on-failure
 
-      - name: Build & Test .NET 10 WPF UI (including Live E2E Engine Tests)
+      - name: Build & Test .NET 10 WPF UI (including isolated headless tests)
+        env:
+          ATRISWAVE_TEST_ENGINE: '${{ github.workspace }}\engine\build\msvc-release\AtrisWaveEngine.exe'
         run: |
           dotnet restore ui/AtrisWave.sln
           dotnet build ui/AtrisWave.sln --configuration Release --no-restore
           dotnet test ui/AtrisWave.sln --configuration Release --no-build --verbosity normal
 
+      - name: Test driver installer with Windows PowerShell 5.1
+        shell: powershell
+        run: .\driver\tests\test-package.ps1
+
+      - name: Fetch Microsoft-signed driver package
+        if: vars.ATRISWAVE_SIGNED_DRIVER_RUN_ID != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: AtrisWaveVAD-signed-win-x64
+          path: driver/signed-win-x64
+          run-id: ${{ vars.ATRISWAVE_SIGNED_DRIVER_RUN_ID }}
+          github-token: ${{ github.token }}
+
       - name: Stage Self-Contained Windows x64 Portable Bundle
+        env:
+          SIGNED_DRIVER_RUN_ID: ${{ vars.ATRISWAVE_SIGNED_DRIVER_RUN_ID }}
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           $staging = "dist\AtrisWave-win-x64"
@@ -88,6 +106,12 @@ jobs:
           Copy-Item "LICENSE" $staging -Force
           Copy-Item "README.md" $staging -Force
           Copy-Item "README-TR.md" $staging -Force
+
+          if ($env:SIGNED_DRIVER_RUN_ID) {
+            & ".\driver\scripts\stage-vad.ps1" -DriverDir "driver\signed-win-x64" -StagingDir $staging
+          } else {
+            Write-Warning "No signed driver supplied. This bundle excludes the native driver."
+          }
 
           $zipPath = "dist\AtrisWave-$ver-win-x64-portable.zip"
           Compress-Archive -Path "$staging\*" -DestinationPath $zipPath -Force
@@ -140,6 +164,7 @@ jobs:
           name: AtrisWave ${{ steps.meta.outputs.tag }}
           prerelease: false
           generate_release_notes: true
+          body: ${{ vars.ATRISWAVE_SIGNED_DRIVER_RUN_ID != '' && 'Includes the signed AtrisWave virtual audio driver.' || 'The virtual audio driver is excluded from this build. Native channels require a separately installed driver.' }}
           files: |
             dist/AtrisWave-${{ steps.meta.outputs.version }}-win-x64-portable.zip
             dist/AtrisWave-Setup-${{ steps.meta.outputs.version }}-win-x64.exe
