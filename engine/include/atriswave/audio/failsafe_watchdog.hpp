@@ -9,6 +9,8 @@ namespace atriswave::audio {
 
 struct FailsafeDefaultsSnapshot {
     bool armed{false};
+    std::string owned_render_id;
+    std::string owner_pid;
     std::string render_console_id;
     std::string render_multimedia_id;
     std::string render_comm_id;
@@ -20,7 +22,7 @@ struct FailsafeDefaultsSnapshot {
 /// 3-Layer Failsafe Default-Device Recovery:
 /// - Persists pre-hijack physical Windows default devices to `%LOCALAPPDATA%\AtrisWave\failsafe_defaults.json`
 /// - Respects manual user overrides (only restores if current default is still an AtrisWave endpoint)
-/// - Verifies `DEVICE_STATE_ACTIVE` and falls back to first active non-AtrisWave physical device if unplugged
+/// - Retains the snapshot on restoration failure for a later retry
 /// - Disarms cleanly on graceful shutdown
 class FailsafeWatchdog final {
 public:
@@ -30,12 +32,12 @@ public:
     [[nodiscard]] static std::optional<std::filesystem::path> default_snapshot_path();
 
     [[nodiscard]] bool arm_snapshot(const FailsafeDefaultsSnapshot& snap) const;
-    [[nodiscard]] bool arm_current_system_defaults() const;
+    [[nodiscard]] bool arm_current_system_defaults(const std::string& owned_render_id) const;
     [[nodiscard]] bool disarm() const;
     [[nodiscard]] std::optional<FailsafeDefaultsSnapshot> load_snapshot() const;
 
     /// Checks whether an armed snapshot exists and restores physical defaults if needed.
-    [[nodiscard]] bool restore_if_needed() const;
+    [[nodiscard]] bool restore_if_needed(uint32_t expected_pid = 0) const;
 
     [[nodiscard]] const std::filesystem::path& snapshot_path() const noexcept { return snapshot_path_; }
 

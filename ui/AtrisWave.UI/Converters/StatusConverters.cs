@@ -48,7 +48,7 @@ public sealed class InverseBoolConverter : IValueConverter
         => value is not true;
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-        => throw new NotSupportedException();
+        => value is not true;
 }
 
 public sealed class InverseBoolToVisibilityConverter : IValueConverter

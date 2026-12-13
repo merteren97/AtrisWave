@@ -107,6 +107,13 @@ std::optional<bool> parse_bool_field(std::string_view obj, std::string_view key)
 
 } // namespace
 
+void RoutingRulesStore::reset_storage(bool in_memory) {
+    std::lock_guard lock(mutex_);
+    in_memory_ = in_memory;
+    storage_path_ = in_memory ? std::filesystem::path{} : default_storage_path().value_or(std::filesystem::path{});
+    load_locked();
+}
+
 RoutingRulesStore::RoutingRulesStore() {
     if (const auto def = default_storage_path(); def.has_value()) {
         storage_path_ = *def;
@@ -153,6 +160,7 @@ bool RoutingRulesStore::set_rule(const RoutingRule& rule) {
         return false;
     }
     std::lock_guard lock(mutex_);
+    auto prior = rules_;
     bool updated = false;
     for (auto& existing : rules_) {
         if (equals_ignore_case(existing.process_name, rule.process_name)) {
@@ -164,7 +172,9 @@ bool RoutingRulesStore::set_rule(const RoutingRule& rule) {
     if (!updated) {
         rules_.push_back(rule);
     }
-    return save_locked();
+    if (save_locked()) return true;
+    rules_.swap(prior);
+    return false;
 }
 
 bool RoutingRulesStore::delete_rule(std::string_view process_name) {
@@ -172,6 +182,7 @@ bool RoutingRulesStore::delete_rule(std::string_view process_name) {
         return false;
     }
     std::lock_guard lock(mutex_);
+    auto prior = rules_;
     const size_t old_size = rules_.size();
     rules_.erase(
         std::remove_if(rules_.begin(), rules_.end(), [&](const RoutingRule& r) {
@@ -181,7 +192,9 @@ bool RoutingRulesStore::delete_rule(std::string_view process_name) {
     if (rules_.size() == old_size) {
         return false;
     }
-    return save_locked();
+    if (save_locked()) return true;
+    rules_.swap(prior);
+    return false;
 }
 
 std::vector<RoutingRule> RoutingRulesStore::list_rules() const {
@@ -277,6 +290,7 @@ void RoutingRulesStore::load_locked() {
 }
 
 bool RoutingRulesStore::save_locked() const {
+    if (in_memory_) return true;
     if (storage_path_.empty()) {
         return false;
     }

@@ -120,6 +120,19 @@ public sealed class EnginePipeClient : IDisposable
         CancellationToken cancellationToken = default)
         => SendCommandAsync("set_channel", new SetChannelRequest(channelId, volume, muted, solo), cancellationToken);
 
+    public async Task<MicDspWireDto> GetMicDspAsync(CancellationToken cancellationToken = default)
+    {
+        EnginePipeResponse resp = await SendCommandAsync("get_mic_dsp", null, cancellationToken).ConfigureAwait(false);
+        if (!TryUnwrapResult(resp, out JsonElement result) ||
+            !result.TryGetProperty("input_channel", out JsonElement channel) ||
+            !channel.TryGetInt32(out int input) || input is < 0 or > 2)
+        {
+            throw new InvalidDataException(resp.Error ?? "Invalid microphone settings.");
+        }
+
+        return result.Deserialize<MicDspWireDto>() ?? throw new InvalidDataException("Missing microphone settings.");
+    }
+
     public Task<EnginePipeResponse> SetMicDspAsync(MicDspSettings settings, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -301,7 +314,7 @@ public sealed class EnginePipeClient : IDisposable
         bool solo,
         float pan = 0.0f,
         CancellationToken cancellationToken = default)
-        => SendCommandAsync("set_channel_dsp", new { channel_id = channelId, volume, muted, solo, pan }, cancellationToken);
+        => SendCommandAsync("set_channel_mix", new { channel_id = channelId, volume, muted, solo, pan }, cancellationToken);
 
     public Task<EnginePipeResponse> BindAppToChannelAsync(
         string processName,

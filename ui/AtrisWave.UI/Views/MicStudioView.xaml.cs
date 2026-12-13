@@ -6,31 +6,36 @@ namespace AtrisWave.UI.Views;
 
 public partial class MicStudioView : UserControl
 {
+    private MainViewModel? _spectrumSource;
+
     public MicStudioView()
     {
         InitializeComponent();
-        DataContextChanged += OnDataContextChanged;
-        Unloaded += OnUnloaded;
+        DataContextChanged += (_, _) => UpdateSpectrumSource();
+        IsVisibleChanged += (_, _) => UpdateSpectrumSource();
+        Loaded += (_, _) => UpdateSpectrumSource();
+        Unloaded += (_, _) => SubscribeTo(null);
     }
 
-    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    private void UpdateSpectrumSource()
+        => SubscribeTo(IsLoaded && IsVisible ? DataContext as MainViewModel : null);
+
+    private void SubscribeTo(MainViewModel? vm)
     {
-        if (e.OldValue is MainViewModel oldVm)
+        if (ReferenceEquals(vm, _spectrumSource)) return;
+        if (_spectrumSource is not null)
         {
-            oldVm.SpectrumUpdated -= OnSpectrumUpdated;
+            _spectrumSource.SpectrumUpdated -= OnSpectrumUpdated;
         }
 
-        if (e.NewValue is MainViewModel newVm)
+        _spectrumSource = vm;
+        if (vm is null) return;
+        vm.SpectrumUpdated += OnSpectrumUpdated;
+        // The mixer can move the shared analyzer to a different channel.
+        if (vm.IsEngineConnected && vm.PrimaryMicChannel is { } mic &&
+            vm.FocusSpectrumOnChannelCommand.CanExecute(mic))
         {
-            newVm.SpectrumUpdated += OnSpectrumUpdated;
-        }
-    }
-
-    private void OnUnloaded(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is MainViewModel vm)
-        {
-            vm.SpectrumUpdated -= OnSpectrumUpdated;
+            vm.FocusSpectrumOnChannelCommand.Execute(mic);
         }
     }
 

@@ -1,5 +1,7 @@
 English | [Türkçe](README-TR.md)
 
+**v0.1.5** adds a daily mixer, a routing matrix and microphone input controls. The standard download excludes the virtual driver. Native virtual channels require a separately installed, signed AtrisWaveVAD driver. The test VM procedure is for development only.
+
 # AtrisWave
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
@@ -55,7 +57,7 @@ Kernel-mode Windows drivers require an **EV Code Signing Certificate** and **Mic
 
 - **Phase 0 — Foundation & Real-Time Skeleton**: Shared C-ABI IPC (`Local\AtrisWaveTelemetryV1` seqlock SHM + `\\.\pipe\AtrisWaveEngine` current-user DACL Named Pipe), C++20 RT primitives, and .NET 10 WPF Studio UI.
 - **Phase 1 — Driverless Routing & Full Mic DSP**: Windows 10/11 **WASAPI Process Loopback** (`AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`), persistent per-app routing, `IAudioClient3`, and the complete Dual-Path Microphone DSP chain.
-- **Phase 2 — Native Virtual Audio Driver (`driver/`)**: Open-source SysVAD/WaveRT driver (`AtrisWaveVAD.sys`) exposing 6 virtual endpoints with validated shared ring buffers and automated test-signing / Attestation packaging.
+- **Phase 2 — Native Virtual Audio Driver (`driver/`)**: Open-source SysVAD/WaveRT driver (`AtrisWaveVAD.sys`) with five initially connected endpoints and eleven additional playback slots. The default build is unsigned. See [driver packaging](driver/README.md).
 - **Phase 3 — Out-of-Process Plugin Sandbox, Automation & Release (`plugin-host/`, `installer/`)**: Sandboxed CLAP/VST3 hosting with 5 ms crash bypass, AutoEq `.txt` import, FFT convolution reverb, pitch shifter, global hotkeys, Stream Deck JSON-RPC API, Inno Setup 6 installer, and WinGet manifest.
 
 ---

@@ -47,6 +47,13 @@ public sealed class DynamicChannelModel : ObservableObject
     private float _gainReductionDb;
     private bool _isClipping;
     private bool _isActive;
+    private bool _sourceReady;
+
+    [JsonPropertyName("source_ready")]
+    public bool SourceReady { get => _sourceReady; set => SetProperty(ref _sourceReady, value); }
+
+    [JsonPropertyName("chatmix")]
+    public float ChatMix { get; set; }
     private float _eqLowDb;
     private float _eqMidDb;
     private float _eqHighDb;
@@ -141,32 +148,36 @@ public sealed class DynamicChannelModel : ObservableObject
         set => SetProperty(ref _pan, value);
     }
 
+    [JsonIgnore]
+    public string SendSummary => string.Join("  ·  ", new[] { SendA1 ? "A1" : "", SendA2 ? "A2" : "",
+        SendB1 ? "B1" : "", SendB2 ? "B2" : "" }.Where(s => s.Length > 0));
+
     [JsonPropertyName("send_a1")]
     public bool SendA1
     {
         get => _sendA1;
-        set => SetProperty(ref _sendA1, value);
+        set { if (SetProperty(ref _sendA1, value)) OnPropertyChanged(nameof(SendSummary)); }
     }
 
     [JsonPropertyName("send_a2")]
     public bool SendA2
     {
         get => _sendA2;
-        set => SetProperty(ref _sendA2, value);
+        set { if (SetProperty(ref _sendA2, value)) OnPropertyChanged(nameof(SendSummary)); }
     }
 
     [JsonPropertyName("send_b1")]
     public bool SendB1
     {
         get => _sendB1;
-        set => SetProperty(ref _sendB1, value);
+        set { if (SetProperty(ref _sendB1, value)) OnPropertyChanged(nameof(SendSummary)); }
     }
 
     [JsonPropertyName("send_b2")]
     public bool SendB2
     {
         get => _sendB2;
-        set => SetProperty(ref _sendB2, value);
+        set { if (SetProperty(ref _sendB2, value)) OnPropertyChanged(nameof(SendSummary)); }
     }
 
     [JsonPropertyName("bound_apps")]
@@ -214,7 +225,7 @@ public sealed class DynamicChannelModel : ObservableObject
     public bool IsHardwareInput => string.Equals(SourceType, "hardware_input", StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
-    public bool CanDelete => !IsSystem && !IsHardwareInput && ChannelId > 3;
+    public bool CanDelete => !IsSystem && ChannelId > 3;
 
     [JsonIgnore] public float PeakLeft { get => _peakLeft; set => SetProperty(ref _peakLeft, value); }
     [JsonIgnore] public float PeakRight { get => _peakRight; set => SetProperty(ref _peakRight, value); }
@@ -223,13 +234,13 @@ public sealed class DynamicChannelModel : ObservableObject
     [JsonIgnore] public float GainReductionDb { get => _gainReductionDb; set => SetProperty(ref _gainReductionDb, value); }
     [JsonIgnore] public bool IsClipping { get => _isClipping; set => SetProperty(ref _isClipping, value); }
     [JsonIgnore] public bool IsActive { get => _isActive; set => SetProperty(ref _isActive, value); }
-    [JsonIgnore] public float EqLowDb { get => _eqLowDb; set => SetProperty(ref _eqLowDb, value); }
-    [JsonIgnore] public float EqMidDb { get => _eqMidDb; set => SetProperty(ref _eqMidDb, value); }
-    [JsonIgnore] public float EqHighDb { get => _eqHighDb; set => SetProperty(ref _eqHighDb, value); }
-    [JsonIgnore] public bool CompEnabled { get => _compEnabled; set => SetProperty(ref _compEnabled, value); }
-    [JsonIgnore] public float CompThresholdDb { get => _compThresholdDb; set => SetProperty(ref _compThresholdDb, value); }
-    [JsonIgnore] public int DuckSourceId { get => _duckSourceId; set => SetProperty(ref _duckSourceId, value); }
-    [JsonIgnore] public float DuckDepthDb { get => _duckDepthDb; set => SetProperty(ref _duckDepthDb, value); }
+    [JsonPropertyName("eq_low_db")] public float EqLowDb { get => _eqLowDb; set => SetProperty(ref _eqLowDb, value); }
+    [JsonPropertyName("eq_mid1_db")] public float EqMidDb { get => _eqMidDb; set => SetProperty(ref _eqMidDb, value); }
+    [JsonPropertyName("eq_high_db")] public float EqHighDb { get => _eqHighDb; set => SetProperty(ref _eqHighDb, value); }
+    [JsonPropertyName("comp_enabled")] public bool CompEnabled { get => _compEnabled; set => SetProperty(ref _compEnabled, value); }
+    [JsonPropertyName("comp_threshold_db")] public float CompThresholdDb { get => _compThresholdDb; set => SetProperty(ref _compThresholdDb, value); }
+    [JsonPropertyName("duck_source_id")] public int DuckSourceId { get => _duckSourceId; set => SetProperty(ref _duckSourceId, value); }
+    [JsonPropertyName("duck_depth_db")] public float DuckDepthDb { get => _duckDepthDb; set => SetProperty(ref _duckDepthDb, value); }
 
     [JsonIgnore]
     public string VolumeDbText

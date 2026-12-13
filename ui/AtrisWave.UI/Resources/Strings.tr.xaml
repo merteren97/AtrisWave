@@ -104,9 +104,9 @@
     <sys:String x:Key="Pro_RpcStopped">Durduruldu</sys:String>
 
     <sys:String x:Key="Health_Title">Ses Kurulum Kontrolü</sys:String>
-    <sys:String x:Key="Health_MissingA1">A1'e Hoparlör/Kulaklık bağlı değil veya Mikrofon/Sanal Kablo eksik — Windows varsayılanlarını bağlamak için Otomatik Kur'a tıklayın.</sys:String>
+    <sys:String x:Key="Health_MissingA1">Kulaklık veya mikrofon bağlantısını kontrol edin.</sys:String>
     <sys:String x:Key="Health_AllReady">Ses yönlendirme hazır (A1 izleme ve Mikrofon etkin).</sys:String>
-    <sys:String x:Key="Health_AutoSetup">5 Sn Otomatik Kur</sys:String>
+    <sys:String x:Key="Health_AutoSetup">Otomatik bağla</sys:String>
 
     <sys:String x:Key="Ch_AddChannel">Kanal Ekle</sys:String>
     <sys:String x:Key="Ch_NewNameLabel">Kanal Adı</sys:String>
@@ -132,9 +132,9 @@
     <sys:String x:Key="Bus_B2_Name">B2 Yayın Miksi</sys:String>
     <sys:String x:Key="Bus_B2_Desc">Sanal Yayın Çıkışı (OBS)</sys:String>
 
-    <sys:String x:Key="Nav_Mixer">Mikser</sys:String>
+    <sys:String x:Key="Nav_Mixer">Günlük miks</sys:String>
     <sys:String x:Key="Nav_MicStudio">Mikrofon DSP</sys:String>
-    <sys:String x:Key="Nav_AppRouting">Yönlendirme</sys:String>
+    <sys:String x:Key="Nav_AppRouting">Ses matrisi</sys:String>
     <sys:String x:Key="Nav_Soundboard">Ses Tahtası</sys:String>
     <sys:String x:Key="Nav_ProAutomation">Pro ve API</sys:String>
 
@@ -184,14 +184,29 @@
     <sys:String x:Key="Mixer_StreamerMode">Gelişmiş Çoklu Çıkış / Yayıncı Modu (A1/A2/B1/B2)</sys:String>
     <sys:String x:Key="Ch_BindAppLabel">Uygulama Bağla (İsteğe Bağlı)</sys:String>
 
+    <sys:String x:Key="Mic_InputChannel">Giriş kanalı</sys:String>
+    <sys:String x:Key="Mic_InputLeft">Sol</sys:String>
+    <sys:String x:Key="Mic_InputRight">Sağ</sys:String>
+    <sys:String x:Key="Mic_InputMono">Sol + sağ</sys:String>
+    <sys:String x:Key="Mic_DuckTargets">Konuşurken oyun ve medya sesini kıs</sys:String>
+    <sys:String x:Key="Mic_MonitorProcessed">İşlenmiş ses</sys:String>
+    <sys:String x:Key="Mic_MonitorTip">Yalnızca A1 dinleme seviyesini değiştirir. B1 ve B2 etkilenmez.</sys:String>
+    <sys:String x:Key="Mic_MonitorBusy">Mikserden A1’e gönderiliyor</sys:String>
+    <sys:String x:Key="Mic_MonitorBusyTip">Bağımsız izleme için mikserden mikrofonun A1 gönderimini kapatın.</sys:String>
+    <sys:String x:Key="Mic_B1">B1 · Discord</sys:String>
+    <sys:String x:Key="Mic_B2">B2 · OBS</sys:String>
+    <sys:String x:Key="Mic_B1Tip">Mikrofonu B1’e gönderir. Discord girişinde AtrisWave Mic seçin.</sys:String>
+    <sys:String x:Key="Mic_B2Tip">Mikrofonu B2’ye gönderir. OBS girişinde AtrisWave Stream Mix seçin.</sys:String>
+    <sys:String x:Key="Mic_BypassTip">Tüm mikrofon efektlerini dinleme ve yayın için devre dışı bırakır.</sys:String>
+    <sys:String x:Key="Mic_Makeup">Telafi</sys:String>
     <sys:String x:Key="Mic_PresetRaw">Ham / Temiz</sys:String>
     <sys:String x:Key="Mic_PresetNatural">Doğal ve Net</sys:String>
     <sys:String x:Key="Mic_PresetPodcast">Podcast / Radyo</sys:String>
     <sys:String x:Key="Mic_PresetDiscord">Discord / Oyun</sys:String>
     <sys:String x:Key="Mic_PresetReverb">Stüdyo Yankısı</sys:String>
-    <sys:String x:Key="Mic_ListenSelf">Kendimi Dinle (İzleme)</sys:String>
-    <sys:String x:Key="Mic_CompareAB">Orijinal / İşlenmiş Karşılaştır (A/B)</sys:String>
-    <sys:String x:Key="Mic_ProMode">Pro Stüdyo Modu</sys:String>
+    <sys:String x:Key="Mic_ListenSelf">A1 · Dinle</sys:String>
+    <sys:String x:Key="Mic_CompareAB">Efektleri atla</sys:String>
+    <sys:String x:Key="Mic_ProMode">Pro mod</sys:String>
     <sys:String x:Key="Mic_LiveLevel">Canlı Mikrofon Seviyesi</sys:String>
     <sys:String x:Key="Mic_NoiseCleanup">Gürültü Temizliği</sys:String>
     <sys:String x:Key="Mic_NoiseOff">Kapalı</sys:String>
@@ -199,7 +214,7 @@
     <sys:String x:Key="Mic_NoiseMedium">Orta</sys:String>
     <sys:String x:Key="Mic_NoiseStrong">Güçlü</sys:String>
     <sys:String x:Key="Mic_VoiceTone">Ses Tonu</sys:String>
-    <sys:String x:Key="Mic_RumbleFilter">Uğultu Filtresi (HPF)</sys:String>
+    <sys:String x:Key="Mic_RumbleFilter">EQ</sys:String>
     <sys:String x:Key="Mic_VolumeBalance">Ses Dengesi</sys:String>
     <sys:String x:Key="Mic_AutoLeveler">Otomatik Dengeleyici (Kompresör)</sys:String>
     <sys:String x:Key="Mic_VoiceEffects">Ses Efektleri</sys:String>
@@ -218,10 +233,10 @@
     <sys:String x:Key="Routing_ColLoopback">Süreç Loopback</sys:String>
     <sys:String x:Key="Routing_NoSessions">Etkin ses oturumu bulunamadı. Motoru başlatıp Yenile'ye tıklayın.</sys:String>
 
-    <sys:String x:Key="Driver_StatusActive">AtrisWaveVAD.sys Etkin (Sıfır Kopyalı Çekirdek Sanal Ses)</sys:String>
-    <sys:String x:Key="Driver_StatusBridge">Faz 1 Köprü Modu (WASAPI / VB-Cable / Süreç Loopback)</sys:String>
+    <sys:String x:Key="Driver_StatusActive">Sanal cihazlar bağlı</sys:String>
+    <sys:String x:Key="Driver_StatusBridge">Yerel mod</sys:String>
     <sys:String x:Key="Driver_RefreshStatus">Sürücüyü Kontrol Et</sys:String>
-    <sys:String x:Key="Driver_InstallBtn">Sanal Sürücüyü Kur (Test-Sign)</sys:String>
+    <sys:String x:Key="Driver_InstallBtn">Sürücüyü kur</sys:String>
     <sys:String x:Key="Driver_SetSystemDefault">AtrisWave System'i Varsayılan Yap</sys:String>
     <sys:String x:Key="Driver_RestoreDefault">Fiziksel Varsayılanı Geri Yükle</sys:String>
     <sys:String x:Key="Driver_DiscordObsGuide">Yönlendirme İpucu: Windows Çıkış → AtrisWave System · Discord Mikrofon → AtrisWave Mic (DSP'li) · Discord Çıkış → AtrisWave Chat · OBS Yayın Sesi → AtrisWave Stream Mix.</sys:String>
@@ -248,7 +263,7 @@
     <sys:String x:Key="Mixer_NoOutputDevices">Hoparlör veya kulaklık algılanamadı. Motor durumunu kontrol edin veya Yenile'ye tıklayın.</sys:String>
     <sys:String x:Key="Mixer_NoInputDevices">Mikrofon algılanamadı. Windows gizlilik/ses ayarlarını kontrol edin veya Yenile'ye tıklayın.</sys:String>
 
-    <sys:String x:Key="Mic_ActiveDeviceLabel">Etkin Mikrofon:</sys:String>
+    <sys:String x:Key="Mic_ActiveDeviceLabel">Mikrofon</sys:String>
     <sys:String x:Key="Knob_Gate">Kapı</sys:String>
     <sys:String x:Key="Knob_Ratio">Oran</sys:String>
     <sys:String x:Key="Knob_Monitor">İzleme</sys:String>
@@ -273,7 +288,7 @@
     <sys:String x:Key="Settings_KeepEngineRunning">Uygulama kapatıldığında Ses Motorunu açık tut</sys:String>
     <sys:String x:Key="Settings_KeepEngineRunningDesc">Arayüzden çıkılsa bile canlı ses yönlendirme ve mikrofon DSP'sini korur</sys:String>
 
-    <sys:String x:Key="Mixer_ConsoleSubtitle">Oyun, Sohbet, Medya ve Mikrofon seslerini ayırmak için aktif uygulamaları kanallara sürükleyin</sys:String>
+    <sys:String x:Key="Mixer_ConsoleSubtitle">Kanalı ayarlayın veya uygulamayı sürükleyin.</sys:String>
     <sys:String x:Key="Mixer_AppsToRoute">Yönlendirilecek Uygulamalar</sys:String>
     <sys:String x:Key="Mixer_Apps">Uygulamalar</sys:String>
     <sys:String x:Key="Mixer_NoActiveApps">Aktif ses çalan uygulama yok</sys:String>
@@ -289,4 +304,31 @@
     <sys:String x:Key="Mixer_PlaybackLabel">Çıkış Aygıtı</sys:String>
     <sys:String x:Key="Mixer_MicInputLabel">Mikrofon Aygıtı</sys:String>
     <sys:String x:Key="Mixer_UnbindAppTooltip">Uygulamayı Ana / Sistem kanalına geri döndür</sys:String>
+    <sys:String x:Key="Settings_MinimizeOnClose">Pencere kapatıldığında sistem tepsisine küçült</sys:String>
+    <sys:String x:Key="Settings_MinimizeOnCloseDesc">Kapalıyken (varsayılan) pencere kapatıldığında AtrisWave ve arka plandaki ses motoru tamamen kapanır</sys:String>
+    <sys:String x:Key="Mixer_DriverMissingBanner">Sanal cihazlar kullanılamıyor. Fiziksel giriş ve çıkışları kullanabilirsiniz.</sys:String>
+    <sys:String x:Key="Mixer_BridgeModeShort">Köprü Modu (Sanal Sürücü Yok)</sys:String>
+    <sys:String x:Key="Mix_RequestFailed">Motor yanıt vermedi. Bağlantıyı kontrol edin.</sys:String>
+    <sys:String x:Key="Mix_Disconnected">Bağlantı yok</sys:String>
+    <sys:String x:Key="Mix_CreateFailed">Kanal oluşturulamadı. Motoru ve boş sanal cihazları kontrol edin.</sys:String>
+    <sys:String x:Key="Mix_PackageMissing">Bu sürüm imzalı sanal sürücü paketi içermiyor.</sys:String>
+    <sys:String x:Key="Mix_Reboot">Sürücü için Windows yeniden başlatılmalı.</sys:String>
+    <sys:String x:Key="Mix_InstallFailed">Sürücü kurulamadı. Paket imzasını ve yetkileri kontrol edin.</sys:String>
+    <sys:String x:Key="Mix_NotReady">Sanal cihazlar hazır değil. Motoru yeniden başlatın.</sys:String>
+    <sys:String x:Key="Mix_SelectApp">Ses çalan bir uygulama seçin.</sys:String>
+    <sys:String x:Key="Mix_Console">Konsol</sys:String>
+    <sys:String x:Key="Mix_Matrix">Yönlendirme matrisi</sys:String>
+    <sys:String x:Key="Mix_Apps">Uygulama kuralları</sys:String>
+    <sys:String x:Key="Mix_Unconfirmed">Mikrofon durumu bilinmiyor</sys:String>
+    <sys:String x:Key="Mix_Pending">Uygulanıyor…</sys:String>
+    <sys:String x:Key="Mix_Source">Kaynak</sys:String>
+    <sys:String x:Key="Mix_Ready">Bağlı</sys:String>
+    <sys:String x:Key="Mix_Assign">Bağla</sys:String>
+    <sys:String x:Key="Mix_Mute">Sustur</sys:String>
+    <sys:String x:Key="Mix_Muted">Sessiz</sys:String>
+    <sys:String x:Key="Mix_Sends">Açık gönderimler</sys:String>
+    <sys:String x:Key="Mix_NoSource">Kaynak bekleniyor</sys:String>
+    <sys:String x:Key="Mix_MatrixHint">Her satır bir kaynak. İşaretli gönderimler yalnızca bağlı çıkışlara ses iletir.</sys:String>
+    <sys:String x:Key="Mix_Feedback">Sohbet sesi B1 mikrofon çıkışına geri gönderiliyor.</sys:String>
+    <sys:String x:Key="Mix_None">Çıkış seçilmedi</sys:String>
 </ResourceDictionary>

@@ -14,7 +14,7 @@ public sealed class DriverStatusInfo
     public uint DriverVersion { get; set; }
 
     [JsonPropertyName("endpoint_count")]
-    public uint EndpointCount { get; set; } = 6;
+    public uint EndpointCount { get; set; } = 16;
 
     [JsonPropertyName("fallback_mode")]
     public string FallbackMode { get; set; } = "wasapi_vbcable";

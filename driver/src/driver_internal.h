@@ -38,7 +38,7 @@ typedef struct AtrisWaveEndpointRuntime {
     uint32_t active;
     uint32_t jack_connected;
     uint32_t presence_detect_capable;
-    uint32_t reserved;
+    uint32_t stream_running;
     IPortEvents* topo_port_events;
 } AtrisWaveEndpointRuntime;
 
@@ -57,6 +57,7 @@ extern ATRISWAVE_ADAPTER_CONTEXT g_atriswave_ctx;
 const AtrisWaveEndpointDescriptor* AtrisWaveGetEndpointDescriptors(uint32_t* out_count);
 NTSTATUS AtrisWaveInitializeEndpoints(PATRISWAVE_ADAPTER_CONTEXT ctx);
 void AtrisWaveCleanupEndpoints(PATRISWAVE_ADAPTER_CONTEXT ctx);
+void AtrisWaveSetStreamRunning(PATRISWAVE_ADAPTER_CONTEXT ctx, uint32_t endpoint_id, bool running);
 
 NTSTATUS AtrisWaveGetEndpointStats(
     PATRISWAVE_ADAPTER_CONTEXT ctx,

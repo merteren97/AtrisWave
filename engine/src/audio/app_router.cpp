@@ -1,5 +1,6 @@
 #include <atriswave/audio/app_router.hpp>
 #include <atriswave/audio/com_utils.hpp>
+#include <atriswave/audio/wasapi_devices.hpp>
 
 #include <audiopolicy.h>
 #include <endpointvolume.h>
@@ -36,7 +37,8 @@ std::string query_process_exe_name(DWORD pid) {
 }
 
 // Undocumented Win10/11 IAudioPolicyConfigFactory COM interface vtable layout.
-// Probed safely via RoGetActivationFactory("Windows.Media.Internal.AudioPolicyConfig").
+// This IID has 19 methods after IInspectable before Set (slot 25) and Get
+// (slot 26). Never probe other slots: the next method clears ALL app routes.
 struct IAudioPolicyConfigFactoryV21H2 : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetIids(ULONG*, IID**) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING*) = 0;
@@ -60,13 +62,13 @@ struct IAudioPolicyConfigFactoryV21H2 : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE __reserved17() = 0;
     virtual HRESULT STDMETHODCALLTYPE __reserved18() = 0;
     virtual HRESULT STDMETHODCALLTYPE __reserved19() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __reserved20() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __reserved21() = 0;
     virtual HRESULT STDMETHODCALLTYPE SetPersistedDefaultAudioEndpoint(
         DWORD processId,
         EDataFlow flow,
         ERole role,
         HSTRING deviceId) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPersistedDefaultAudioEndpoint(
+        DWORD processId, EDataFlow flow, ERole role, HSTRING* deviceId) = 0;
 };
 
 constexpr GUID kIidAudioPolicyConfigV2 = {
@@ -74,7 +76,7 @@ constexpr GUID kIidAudioPolicyConfigV2 = {
 
 } // namespace
 
-std::vector<AudioSessionInfo> AppRouter::list_sessions() {
+std::vector<AudioSessionInfo> AppRouter::list_sessions(bool group_by_name) {
     ScopedComInit com;
     std::vector<AudioSessionInfo> sessions;
     if (!com.ok()) {
@@ -176,7 +178,13 @@ std::vector<AudioSessionInfo> AppRouter::list_sessions() {
                 if (proc_name.empty() ||
                     _stricmp(proc_name.c_str(), "AtrisWaveEngine.exe") == 0 ||
                     _stricmp(proc_name.c_str(), "AtrisWave.UI.exe") == 0 ||
-                    _stricmp(proc_name.c_str(), "AtrisWaveWatchdog.exe") == 0) {
+                    _stricmp(proc_name.c_str(), "AtrisWaveWatchdog.exe") == 0 ||
+                    _stricmp(proc_name.c_str(), "AtrisWavePluginHost.exe") == 0 ||
+                    _stricmp(proc_name.c_str(), "audiodg.exe") == 0 ||
+                    _stricmp(proc_name.c_str(), "svchost.exe") == 0 ||
+                    _stricmp(proc_name.c_str(), "RuntimeBroker.exe") == 0 ||
+                    _stricmp(proc_name.c_str(), "ShellExperienceHost.exe") == 0 ||
+                    _stricmp(proc_name.c_str(), "System") == 0) {
                     continue;
                 }
 
@@ -212,6 +220,7 @@ std::vector<AudioSessionInfo> AppRouter::list_sessions() {
                 // Deduplicate multi-process apps (e.g. Chrome/Discord) per direction
                 auto existing = std::find_if(sessions.begin(), sessions.end(), [&](const AudioSessionInfo& s) {
                     return s.is_capture == info.is_capture &&
+                           (group_by_name || s.pid == info.pid) &&
                            _stricmp(s.process_name.c_str(), info.process_name.c_str()) == 0;
                 });
                 if (existing != sessions.end()) {
@@ -239,6 +248,17 @@ RouteResult AppRouter::route_app_to_device(uint32_t pid, const std::string& targ
     if (pid == 0) {
         return {false, "unsupported", "Invalid target PID"};
     }
+    std::wstring wide_dev;
+    if (!target_device_id.empty()) {
+        const auto devices = WasapiDeviceEnumerator::enumerate_devices(false);
+        if (std::none_of(devices.begin(), devices.end(), [&](const AudioDeviceInfo& device) {
+                return !device.is_capture && device.id == target_device_id;
+            })) {
+            return {false, "unsupported", "Render endpoint unavailable"};
+        }
+        wide_dev = LR"(\\?\SWD#MMDEVAPI#)" + utf8_to_wide(target_device_id) +
+                   L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+    }
 
     HMODULE combase = LoadLibraryW(L"combase.dll");
     if (combase == nullptr) {
@@ -248,6 +268,7 @@ RouteResult AppRouter::route_app_to_device(uint32_t pid, const std::string& targ
     using RoGetActivationFactoryFn = HRESULT(WINAPI*)(HSTRING, REFIID, void**);
     using WindowsCreateStringFn = HRESULT(WINAPI*)(LPCWSTR, UINT32, HSTRING*);
     using WindowsDeleteStringFn = HRESULT(WINAPI*)(HSTRING);
+    using WindowsGetStringRawBufferFn = PCWSTR(WINAPI*)(HSTRING, UINT32*);
 
     auto ro_get_factory = reinterpret_cast<RoGetActivationFactoryFn>(
         GetProcAddress(combase, "RoGetActivationFactory"));
@@ -256,7 +277,9 @@ RouteResult AppRouter::route_app_to_device(uint32_t pid, const std::string& targ
     auto win_delete_str = reinterpret_cast<WindowsDeleteStringFn>(
         GetProcAddress(combase, "WindowsDeleteString"));
 
-    if (ro_get_factory == nullptr || win_create_str == nullptr || win_delete_str == nullptr) {
+    auto raw_buffer = reinterpret_cast<WindowsGetStringRawBufferFn>(
+        GetProcAddress(combase, "WindowsGetStringRawBuffer"));
+    if (!ro_get_factory || !win_create_str || !win_delete_str || !raw_buffer) {
         FreeLibrary(combase);
         return {false, "unsupported", "WinRT activation exports unavailable"};
     }
@@ -283,7 +306,6 @@ RouteResult AppRouter::route_app_to_device(uint32_t pid, const std::string& targ
         return {false, "unsupported", "IAudioPolicyConfigFactory unavailable on this Windows build"};
     }
 
-    const std::wstring wide_dev = utf8_to_wide(target_device_id);
     HSTRING dev_hstr = nullptr;
     if (!wide_dev.empty()) {
         if (FAILED(win_create_str(wide_dev.c_str(), static_cast<UINT32>(wide_dev.size()), &dev_hstr))) {
@@ -293,10 +315,37 @@ RouteResult AppRouter::route_app_to_device(uint32_t pid, const std::string& targ
         }
     }
 
-    const HRESULT hr_mm = factory->SetPersistedDefaultAudioEndpoint(
-        static_cast<DWORD>(pid), eRender, eMultimedia, dev_hstr);
-    const HRESULT hr_console = factory->SetPersistedDefaultAudioEndpoint(
-        static_cast<DWORD>(pid), eRender, eConsole, dev_hstr);
+    // Fail closed on unsupported policy reads. Save both prior preferences
+    // before changing either role, and verify that Windows persisted each ID.
+    constexpr ERole roles[]{eMultimedia, eConsole};
+    HSTRING previous[std::size(roles)]{};
+    bool ok = true;
+    for (size_t i = 0; i < std::size(roles); ++i) {
+        if (FAILED(factory->GetPersistedDefaultAudioEndpoint(pid, eRender, roles[i], &previous[i]))) {
+            ok = false;
+            break;
+        }
+    }
+    size_t written = 0;
+    for (const ERole role : roles) {
+        if (!ok || FAILED(factory->SetPersistedDefaultAudioEndpoint(pid, eRender, role, dev_hstr))) {
+            ok = false;
+            break;
+        }
+        ++written;
+        HSTRING current = nullptr;
+        const HRESULT read_hr = factory->GetPersistedDefaultAudioEndpoint(pid, eRender, role, &current);
+        UINT32 length = 0;
+        const auto* value = raw_buffer(current, &length);
+        ok = SUCCEEDED(read_hr) && length == wide_dev.size() &&
+             (!length || (value && _wcsnicmp(value, wide_dev.c_str(), length) == 0));
+        win_delete_str(current);
+    }
+    while (!ok && written > 0) {
+        --written;
+        (void)factory->SetPersistedDefaultAudioEndpoint(pid, eRender, roles[written], previous[written]);
+    }
+    for (HSTRING old : previous) win_delete_str(old);
 
     if (dev_hstr != nullptr) {
         win_delete_str(dev_hstr);
@@ -304,8 +353,8 @@ RouteResult AppRouter::route_app_to_device(uint32_t pid, const std::string& targ
     factory.reset();
     FreeLibrary(combase);
 
-    if (SUCCEEDED(hr_mm) && SUCCEEDED(hr_console)) {
-        return {true, "policy_config", "Routed process via IAudioPolicyConfigFactory"};
+    if (ok) {
+        return {true, "policy_config", "Render preference verified. Active sessions may need reopening."};
     }
 
     return {false, "unsupported", "SetPersistedDefaultAudioEndpoint rejected or unsupported"};

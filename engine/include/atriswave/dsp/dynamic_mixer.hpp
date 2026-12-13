@@ -133,6 +133,16 @@ public:
         s.dsp_dirty.fetch_add(1u, std::memory_order_release);
     }
 
+    void set_mic_duck_target(std::size_t ch, bool enabled) noexcept {
+        if (ch < kDynamicMaxChannels && ch != 1u) {
+            channels_[ch].mic_duck_target.store(enabled, std::memory_order_relaxed);
+        }
+    }
+
+    void set_mic_duck_depth(float depth_db) noexcept {
+        mic_duck_depth_db_.store(std::clamp(depth_db, -48.0f, 0.0f), std::memory_order_relaxed);
+    }
+
     void set_bus_mix(std::size_t bus, float volume, bool muted) noexcept {
         if (bus >= kDynamicMaxBuses) {
             return;
@@ -145,7 +155,10 @@ public:
                  const std::array<const float*, kDynamicMaxChannels>& in_r,
                  const std::array<float*, kDynamicMaxBuses>& bus_out_l,
                  const std::array<float*, kDynamicMaxBuses>& bus_out_r,
-                 std::size_t num_frames) noexcept {
+                 std::size_t num_frames,
+                 bool include_prefilled_buses = false,
+                 const float* monitor_l = nullptr,
+                 const float* monitor_r = nullptr) noexcept {
         if (num_frames == 0) {
             return;
         }
@@ -167,6 +180,7 @@ public:
         std::array<bool, kDynamicMaxChannels> ch_comp_on{};
         std::array<std::int32_t, kDynamicMaxChannels> ch_duck_src{};
         std::array<float, kDynamicMaxChannels> ch_min_duck{};
+        const float mic_depth = mic_duck_depth_db_.load(std::memory_order_relaxed);
         std::array<std::array<float, kDynamicMaxBuses>, kDynamicMaxChannels> send_mat{};
 
         for (std::size_t ch = 0; ch < kDynamicMaxChannels; ++ch) {
@@ -207,6 +221,11 @@ public:
             const bool m = s.muted.load(std::memory_order_relaxed);
             const bool sl = s.solo.load(std::memory_order_relaxed);
             const bool eff_mute = m || (any_solo && !sl);
+            // A mute must also discard any samples already delayed by the output limiter.
+            if (eff_mute && !s.was_muted) {
+                for (auto& bus : buses_) bus.safety_limiter.reset();
+            }
+            s.was_muted = eff_mute;
             ch_muted[ch] = eff_mute;
             const float eff_vol = s.volume.load(std::memory_order_relaxed) *
                                   s.balance_gain.load(std::memory_order_relaxed);
@@ -220,6 +239,12 @@ public:
             ch_comp_on[ch] = s.comp_enabled.load(std::memory_order_relaxed);
             ch_duck_src[ch] = s.duck_source_id.load(std::memory_order_relaxed);
             ch_min_duck[ch] = db_to_linear(s.duck_depth_db.load(std::memory_order_relaxed));
+            // A channel's explicit sidechain takes precedence over Mic Studio.
+            if (ch_duck_src[ch] < 0 && mic_depth < 0.0f &&
+                s.mic_duck_target.load(std::memory_order_relaxed)) {
+                ch_duck_src[ch] = 1;
+                ch_min_duck[ch] = db_to_linear(mic_depth);
+            }
 
             for (std::size_t b = 0; b < kDynamicMaxBuses; ++b) {
                 const bool on = s.send_enabled[b].load(std::memory_order_relaxed);
@@ -231,6 +256,7 @@ public:
         for (std::size_t b = 0; b < kDynamicMaxBuses; ++b) {
             const bool bm = buses_[b].muted.load(std::memory_order_relaxed);
             bus_muted[b] = bm;
+            if (bm) buses_[b].safety_limiter.reset();
             buses_[b].gain_smoother.set_target(bm ? 0.0f : buses_[b].volume.load(std::memory_order_relaxed));
         }
 
@@ -247,6 +273,16 @@ public:
         for (std::size_t i = 0; i < num_frames; ++i) {
             std::array<float, kDynamicMaxBuses> bus_sum_l{};
             std::array<float, kDynamicMaxBuses> bus_sum_r{};
+            if (include_prefilled_buses) {
+                for (std::size_t b = 0; b < kDynamicMaxBuses; ++b) {
+                    if (bus_out_l[b]) bus_sum_l[b] = bus_out_l[b][i];
+                    if (bus_out_r[b]) bus_sum_r[b] = bus_out_r[b][i];
+                }
+            }
+            if (monitor_l && monitor_r && ch_active[1] && !ch_muted[1]) {
+                bus_sum_l[0] += monitor_l[i];
+                bus_sum_r[0] += monitor_r[i];
+            }
 
             for (std::size_t ch = 0; ch < kDynamicMaxChannels; ++ch) {
                 if (!ch_active[ch]) {
@@ -270,13 +306,14 @@ public:
                 const std::int32_t src_id = ch_duck_src[ch];
                 if (src_id >= 0 && static_cast<std::size_t>(src_id) < kDynamicMaxChannels &&
                     static_cast<std::size_t>(src_id) != ch) {
-                    const float sc_env = channels_[static_cast<std::size_t>(src_id)].last_envelope;
+                    const auto src = static_cast<std::size_t>(src_id);
+                    const float sc_env = ch_active[src] && !ch_muted[src] ? channels_[src].last_envelope : 0.0f;
                     const float duck_gain = std::max(s.ducker.process_with_sidechain(1.0f, sc_env), ch_min_duck[ch]);
                     l *= duck_gain;
                     r *= duck_gain;
                 }
 
-                const float g = s.gain_smoother.next();
+                const float g = ch_muted[ch] ? 0.0f : s.gain_smoother.next();
                 l *= g * ch_pan_l[ch];
                 r *= g * ch_pan_r[ch];
 
@@ -284,7 +321,7 @@ public:
                 const float abs_r = std::abs(r);
                 const float peak = std::max(abs_l, abs_r);
                 const float coeff = (peak > s.last_envelope) ? env_attack_ : env_release_;
-                s.last_envelope = flush_denormal(s.last_envelope + coeff * (peak - s.last_envelope));
+                s.last_envelope = flush_denormal(peak + coeff * (s.last_envelope - peak));
 
                 ch_pk_l[ch] = std::max(ch_pk_l[ch], abs_l);
                 ch_pk_r[ch] = std::max(ch_pk_r[ch], abs_r);
@@ -301,7 +338,7 @@ public:
             }
 
             for (std::size_t b = 0; b < kDynamicMaxBuses; ++b) {
-                const float bg = buses_[b].gain_smoother.next();
+                const float bg = bus_muted[b] ? 0.0f : buses_[b].gain_smoother.next();
                 float bl = bus_sum_l[b] * bg;
                 float br = bus_sum_r[b] * bg;
                 buses_[b].safety_limiter.process_stereo(bl, br);
@@ -328,8 +365,9 @@ public:
             m.peak_right.store(ch_pk_r[ch], std::memory_order_relaxed);
             m.rms_left.store(static_cast<float>(std::sqrt(ch_sq_l[ch] * inv_n)), std::memory_order_relaxed);
             m.rms_right.store(static_cast<float>(std::sqrt(ch_sq_r[ch] * inv_n)), std::memory_order_relaxed);
-            const float gr = (ch_duck_src[ch] >= 0) ? channels_[ch].ducker.gain_reduction_db()
-                                                    : channels_[ch].comp_l.gain_reduction_db();
+            const float gr = (ch_duck_src[ch] >= 0)
+                ? std::min(channels_[ch].ducker.gain_reduction_db(), -linear_to_db(ch_min_duck[ch]))
+                : (ch_comp_on[ch] ? channels_[ch].comp_l.gain_reduction_db() : 0.0f);
             m.gain_reduction_db.store(gr, std::memory_order_relaxed);
 
             std::uint32_t flags = ATRISWAVE_CHANNEL_FLAG_NONE;
@@ -421,11 +459,13 @@ private:
         std::atomic<float> comp_makeup_db{0.0f};
 
         std::atomic<std::int32_t> duck_source_id{-1};
+        std::atomic<bool> mic_duck_target{false};
         std::atomic<float> duck_depth_db{-12.0f};
 
         std::atomic<std::uint32_t> dsp_dirty{0u};
         std::uint32_t applied_dsp_version{0u};
 
+        bool was_muted{false};
         OnePoleSmoother gain_smoother{};
         ParametricEq5Band eq_l{};
         ParametricEq5Band eq_r{};
@@ -445,6 +485,7 @@ private:
     };
 
     double sample_rate_{48000.0};
+    std::atomic<float> mic_duck_depth_db_{0.0f};
     float env_attack_{0.01f};
     float env_release_{0.001f};
     std::array<ChannelSlot, kDynamicMaxChannels> channels_{};

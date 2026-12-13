@@ -14,12 +14,27 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <fstream>
 #include <sstream>
 
 namespace atriswave::audio {
 namespace {
+
+std::string current_render(ERole role) {
+    ScopedComInit com;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDevice> device;
+    if (!com.ok() || FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+            __uuidof(IMMDeviceEnumerator), enumerator.put_void())) ||
+        FAILED(enumerator->GetDefaultAudioEndpoint(eRender, role, device.put()))) return {};
+    LPWSTR raw = nullptr;
+    if (FAILED(device->GetId(&raw)) || !raw) return {};
+    const auto id = wide_to_utf8(raw);
+    CoTaskMemFree(raw);
+    return id;
+}
 
 bool is_atriswave_name(std::string_view name) noexcept {
     std::string lower(name);
@@ -126,6 +141,8 @@ bool FailsafeWatchdog::arm_snapshot(const FailsafeDefaultsSnapshot& snap) const 
             return false;
         }
         out << "{\"armed\":" << (snap.armed ? "true" : "false")
+            << ",\"owned_render_id\":\"" << json_escape(snap.owned_render_id)
+            << "\",\"owner_pid\":\"" << json_escape(snap.owner_pid) << "\""
             << ",\"render_console_id\":\"" << json_escape(snap.render_console_id)
             << "\",\"render_multimedia_id\":\"" << json_escape(snap.render_multimedia_id)
             << "\",\"render_comm_id\":\"" << json_escape(snap.render_comm_id)
@@ -146,24 +163,22 @@ bool FailsafeWatchdog::arm_snapshot(const FailsafeDefaultsSnapshot& snap) const 
     return true;
 }
 
-bool FailsafeWatchdog::arm_current_system_defaults() const {
-    const auto devices = WasapiDeviceEnumerator::enumerate_devices();
+bool FailsafeWatchdog::arm_current_system_defaults(const std::string& target) const {
+    if (target.empty()) return false;
+    if (const auto previous = load_snapshot(); previous && previous->armed) {
+        return previous->owned_render_id == target &&
+               previous->owner_pid == std::to_string(GetCurrentProcessId());
+    }
     FailsafeDefaultsSnapshot snap{};
     snap.armed = true;
-    for (const auto& d : devices) {
-        if (!d.is_default || is_atriswave_name(d.name)) {
-            continue;
-        }
-        if (d.is_capture) {
-            snap.capture_console_id = d.id;
-            snap.capture_multimedia_id = d.id;
-            snap.capture_comm_id = d.id;
-        } else {
-            snap.render_console_id = d.id;
-            snap.render_multimedia_id = d.id;
-            snap.render_comm_id = d.id;
-        }
-    }
+    snap.owned_render_id = target;
+    snap.owner_pid = std::to_string(GetCurrentProcessId());
+    snap.render_console_id = current_render(eConsole);
+    snap.render_multimedia_id = current_render(eMultimedia);
+    snap.render_comm_id = current_render(eCommunications);
+    if (snap.render_console_id.empty() || snap.render_multimedia_id.empty() ||
+        snap.render_comm_id.empty() || snap.render_console_id == target ||
+        snap.render_multimedia_id == target || snap.render_comm_id == target) return false;
     return arm_snapshot(snap);
 }
 
@@ -193,6 +208,8 @@ std::optional<FailsafeDefaultsSnapshot> FailsafeWatchdog::load_snapshot() const 
     const std::string json = ss.str();
 
     FailsafeDefaultsSnapshot snap{};
+    snap.owner_pid = parse_json_str(json, "owner_pid").value_or("");
+    snap.owned_render_id = parse_json_str(json, "owned_render_id").value_or("");
     snap.armed = parse_json_bool(json, "armed").value_or(false);
     snap.render_console_id = parse_json_str(json, "render_console_id").value_or("");
     snap.render_multimedia_id = parse_json_str(json, "render_multimedia_id").value_or("");
@@ -203,63 +220,34 @@ std::optional<FailsafeDefaultsSnapshot> FailsafeWatchdog::load_snapshot() const 
     return snap;
 }
 
-bool FailsafeWatchdog::restore_if_needed() const {
+bool FailsafeWatchdog::restore_if_needed(uint32_t expected_pid) const {
     const auto snap = load_snapshot();
-    if (!snap.has_value() || !snap->armed) {
-        return true;
-    }
+    if (!snap || !snap->armed) return true;
+    if (expected_pid && snap->owner_pid != std::to_string(expected_pid)) return true;
 
+    // Only render roles are changed by AtrisWave. Never override the user's capture device.
     const auto devices = WasapiDeviceEnumerator::enumerate_devices();
-    auto is_active = [&](const std::string& id) {
-        return !id.empty() && std::any_of(devices.begin(), devices.end(), [&](const AudioDeviceInfo& d) {
-            return d.id == id;
-        });
-    };
-    auto first_physical = [&](bool capture) -> std::string {
-        for (const auto& d : devices) {
-            if (d.is_capture == capture && !is_atriswave_name(d.name)) {
-                return d.id;
-            }
-        }
-        return {};
-    };
-
-    bool current_render_is_atris = false;
-    bool current_capture_is_atris = false;
-    for (const auto& d : devices) {
-        if (d.is_default && is_atriswave_name(d.name)) {
-            if (d.is_capture) current_capture_is_atris = true;
-            else current_render_is_atris = true;
-        }
-    }
-
+    const std::array<std::string, 3> saved{
+        snap->render_console_id, snap->render_multimedia_id, snap->render_comm_id};
     bool ok = true;
-    auto resolve_target = [&](const std::string& saved, bool capture) -> std::string {
-        if (is_active(saved)) {
-            return saved;
+    for (uint32_t i = 0; i < saved.size(); ++i) {
+        const auto role = static_cast<ERole>(i);
+        const auto current = current_render(role);
+        if (current.empty()) { ok = false; continue; }
+        if (!snap->owned_render_id.empty()) {
+            if (current != snap->owned_render_id) continue;
+        } else {
+            // Legacy snapshots did not store ownership. Limit recovery to AtrisWave render endpoints.
+            const auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& d) {
+                return d.id == current && !d.is_capture;
+            });
+            if (it == devices.end()) { ok = false; continue; }
+            if (!is_atriswave_name(it->name)) continue;
         }
-        return first_physical(capture);
-    };
-
-    if (current_render_is_atris) {
-        const std::string c_target = resolve_target(snap->render_console_id, false);
-        const std::string m_target = resolve_target(snap->render_multimedia_id, false);
-        const std::string k_target = resolve_target(snap->render_comm_id, false);
-        if (!c_target.empty()) ok = set_system_default_endpoint_role(c_target, static_cast<uint32_t>(eConsole)) && ok;
-        if (!m_target.empty()) ok = set_system_default_endpoint_role(m_target, static_cast<uint32_t>(eMultimedia)) && ok;
-        if (!k_target.empty()) ok = set_system_default_endpoint_role(k_target, static_cast<uint32_t>(eCommunications)) && ok;
+        if (saved[i].empty() || !set_system_default_endpoint_role(saved[i], i) ||
+            current_render(role) != saved[i]) ok = false;
     }
-    if (current_capture_is_atris) {
-        const std::string c_target = resolve_target(snap->capture_console_id, true);
-        const std::string m_target = resolve_target(snap->capture_multimedia_id, true);
-        const std::string k_target = resolve_target(snap->capture_comm_id, true);
-        if (!c_target.empty()) ok = set_system_default_endpoint_role(c_target, static_cast<uint32_t>(eConsole)) && ok;
-        if (!m_target.empty()) ok = set_system_default_endpoint_role(m_target, static_cast<uint32_t>(eMultimedia)) && ok;
-        if (!k_target.empty()) ok = set_system_default_endpoint_role(k_target, static_cast<uint32_t>(eCommunications)) && ok;
-    }
-
-    (void)disarm();
-    return ok;
+    return ok && disarm();
 }
 
 bool FailsafeWatchdog::set_system_default_endpoint_role(const std::string& device_id, uint32_t role) {

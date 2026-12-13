@@ -2,6 +2,7 @@
 #include "atriswave/dsp/convolution_reverb.hpp"
 #include "atriswave/dsp/denoiser.hpp"
 #include "atriswave/dsp/dsp_math.hpp"
+#include "atriswave/dsp/dynamic_mixer.hpp"
 #include "atriswave/dsp/limiter.hpp"
 #include "atriswave/dsp/mic_pipeline.hpp"
 #include "atriswave/dsp/mixer_bus.hpp"
@@ -489,6 +490,48 @@ void test_mic_pipeline_bypass_all() {
     }
 }
 
+void test_mic_channel_selection_and_auto_duck() {
+    using namespace atriswave::dsp;
+    ATRIS_CHECK(MicPipeline::select_input(0, 0.0f, 0.5f) == 0.0f);
+    ATRIS_CHECK(MicPipeline::select_input(1, 0.0f, 0.5f) == 0.5f);
+    ATRIS_CHECK(MicPipeline::select_input(2, 0.0f, 0.5f) == 0.25f);
+    ATRIS_CHECK(MicPipeline::select_input(2, 0.5f, 0.5f) == 0.5f);
+
+    DynamicMixer mixer;
+    constexpr std::size_t n = 480;
+    const auto mic = make_sine(n, 200.0, 48000.0, 0.5f);
+    const auto game = make_sine(n, 600.0, 48000.0, 0.25f);
+    std::array<const float*, kDynamicMaxChannels> inputs{};
+    inputs[1] = mic.data();
+    inputs[2] = game.data();
+    inputs[3] = game.data();
+    mixer.set_channel_active(1, true);
+    mixer.set_channel_active(2, true);
+    mixer.set_channel_active(3, true);
+    mixer.set_mic_duck_target(2, true);
+    mixer.set_mic_duck_depth(-12.0f);
+    std::array<float*, kDynamicMaxBuses> output{};
+    std::array<ChannelMeterFrame, kDynamicMaxChannels> meters{};
+    std::uint32_t count{};
+    for (int block = 0; block < 30; ++block) {
+        mixer.process(inputs, inputs, output, output, n);
+    }
+    mixer.fill_telemetry(meters.data(), count, nullptr);
+    ATRIS_CHECK(meters[2].peak_left > 0.06f && meters[2].peak_left < 0.08f);
+    ATRIS_CHECK(meters[3].peak_left > 0.24f);
+    ATRIS_CHECK(std::abs(meters[2].gain_reduction_db - 12.0f) < 0.01f);
+    mixer.set_channel_active(1, false);
+    for (int block = 0; block < 120; ++block) {
+        mixer.process(inputs, inputs, output, output, n);
+    }
+    mixer.fill_telemetry(meters.data(), count, nullptr);
+    ATRIS_CHECK(meters[2].peak_left > 0.24f);
+    mixer.set_mic_duck_depth(0.0f);
+    mixer.process(inputs, inputs, output, output, n);
+    mixer.fill_telemetry(meters.data(), count, nullptr);
+    ATRIS_CHECK(meters[2].peak_left > 0.24f);
+}
+
 } // namespace
 
 int main() {
@@ -505,6 +548,7 @@ int main() {
     test_pitch_shifter();
     test_denoiser_voice_preservation();
     test_mic_pipeline_bypass_all();
+    test_mic_channel_selection_and_auto_duck();
 
     if (g_failures == 0) {
         std::printf("ALL DSP TESTS PASSED\n");

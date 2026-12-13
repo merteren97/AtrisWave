@@ -32,7 +32,7 @@ public sealed class EngineIntegrationTests
         const string testPresetName = "IntegrationTestPreset";
         const string testRuleProcess = "TestGame.exe";
         string tempWavPath = Path.Combine(Path.GetTempPath(), $"atriswave_test_{Guid.NewGuid():N}.wav");
-        using var pipe = new EnginePipeClient(TelemetryConstants.PipeName, TimeSpan.FromSeconds(2));
+        using var pipe = new EnginePipeClient(TelemetryConstants.PipeName + $".test.{process.Id}", TimeSpan.FromSeconds(2));
 
         try
         {
@@ -72,6 +72,7 @@ public sealed class EngineIntegrationTests
             // 5. SetMicDspAsync
             var dsp = new MicDspSettings
             {
+                InputChannel = 1,
                 DirectMonitor = true,
                 DenoiseEnabled = true,
                 EqMid1Db = 3.0f,
@@ -80,6 +81,19 @@ public sealed class EngineIntegrationTests
             };
             EnginePipeResponse setDspResp = await pipe.SetMicDspAsync(dsp);
             Assert.True(setDspResp.Ok, $"SetMicDspAsync failed: {setDspResp.Error}");
+            var snapshot = new MicDspSettings();
+            snapshot.ApplySnapshot(await pipe.GetMicDspAsync());
+            Assert.Equal(JsonSerializer.Serialize(dsp.ToWireDto()), JsonSerializer.Serialize(snapshot.ToWireDto()));
+
+            var game = new DynamicChannelModel { ChannelId = 2, EqMidDb = 4f, CompEnabled = true, DuckSourceId = 1 };
+            Assert.True((await pipe.SetChannelFullDspAsync(game)).Ok);
+            Assert.True((await pipe.SetChannelDspAsync(2, 0.4f, true, false, -0.25f)).Ok);
+            DynamicChannelModel mixed = (await pipe.ListChannelsAsync()).Single(ch => ch.ChannelId == 2);
+            Assert.True(mixed.Muted);
+            Assert.Equal(-0.25f, mixed.Pan);
+            Assert.Equal(4f, mixed.EqMidDb);
+            Assert.True(mixed.CompEnabled);
+            Assert.Equal(1, mixed.DuckSourceId);
 
             // 5b. SavePresetAsync -> ListPresetsAsync -> LoadPresetAsync (proves live result unwrapping)
             EnginePipeResponse savePresetResp = await pipe.SavePresetAsync(testPresetName);
@@ -88,8 +102,14 @@ public sealed class EngineIntegrationTests
             IReadOnlyList<string> presets = await pipe.ListPresetsAsync();
             Assert.Contains(testPresetName, presets);
 
+            Assert.True((await pipe.SetMicDspAsync(new MicDspSettings())).Ok);
             EnginePipeResponse loadPresetResp = await pipe.LoadPresetAsync(testPresetName);
             Assert.True(loadPresetResp.Ok, $"LoadPresetAsync failed: {loadPresetResp.Error}");
+            snapshot.ApplySnapshot(await pipe.GetMicDspAsync());
+            Assert.Equal(1, snapshot.InputChannel);
+            snapshot.EqLowDb = 2f;
+            Assert.True((await pipe.SetMicDspAsync(snapshot)).Ok);
+            Assert.Equal(-10f, (await pipe.GetMicDspAsync()).DuckingDepthDb);
 
             // 5c. Phase 2 Driver Status & Persistent Routing Rules roundtrip
             DriverStatusInfo driverStatus = await pipe.GetDriverStatusAsync();
@@ -113,7 +133,7 @@ public sealed class EngineIntegrationTests
             Assert.True(delRuleResp.Ok, $"DeleteRoutingRuleAsync failed: {delRuleResp.Error}");
 
             // 6. SharedMemoryTelemetryReader V2: verify 704B snapshot & advancing seqlock sequence
-            using var shm = new SharedMemoryTelemetryReader(TelemetryConstants.SharedMemoryName);
+            using var shm = new SharedMemoryTelemetryReader(TelemetryConstants.SharedMemoryName + $".test.{process.Id}");
             TelemetrySnapshot? snap1 = null;
             for (int i = 0; i < 20; i++)
             {
@@ -210,12 +230,6 @@ public sealed class EngineIntegrationTests
                     File.Delete(tempWavPath);
                 }
 
-                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string presetPath = Path.Combine(localAppData, "AtrisWave", "presets", $"{testPresetName}.json");
-                if (File.Exists(presetPath))
-                {
-                    File.Delete(presetPath);
-                }
             }
             catch
             {
@@ -254,6 +268,11 @@ public sealed class EngineIntegrationTests
 
     private static string? FindReleaseEngineExecutable()
     {
+        if (Environment.GetEnvironmentVariable("ATRISWAVE_TEST_ENGINE") is { Length: > 0 } path)
+        {
+            Assert.True(File.Exists(path), "Missing ATRISWAVE_TEST_ENGINE executable");
+            return path;
+        }
         DirectoryInfo? dir = new(AppContext.BaseDirectory);
         while (dir is not null)
         {

@@ -1,6 +1,7 @@
 #include <atriswave/audio/audio_engine.hpp>
 #include <atriswave/audio/com_utils.hpp>
 #include <atriswave/audio/config_store.hpp>
+#include <atriswave/audio/mixer_state.hpp>
 #include <atriswave/ipc_protocol.h>
 #include <atriswave/rt_safety.hpp>
 
@@ -30,6 +31,7 @@ namespace {
 
 dsp::MicDspParams to_dsp_params(const MicDspConfig& cfg) noexcept {
     dsp::MicDspParams p{};
+    p.input_channel = cfg.input_channel;
     p.bypass_all = cfg.bypass_all;
     p.direct_monitor = cfg.direct_monitor;
     p.monitor_processed = cfg.monitor_processed;
@@ -65,8 +67,10 @@ dsp::MicDspParams to_dsp_params(const MicDspConfig& cfg) noexcept {
     return p;
 }
 
+} // namespace
+
 std::string serialize_mic_cfg_json(const MicDspConfig& c) {
-    char buf[1024]{};
+    char buf[2048]{};
     std::snprintf(
         buf,
         sizeof(buf),
@@ -77,7 +81,7 @@ std::string serialize_mic_cfg_json(const MicDspConfig& c) {
         "\"comp_ratio\":%.4f,\"comp_makeup_db\":%.4f,\"ducking_enabled\":%s,\"ducking_depth_db\":%.4f,"
         "\"reverb_enabled\":%s,\"reverb_wet\":%.4f,\"reverb_room\":%.4f,\"reverb_damp\":%.4f,"
         "\"reverb_mode\":%u,\"pitch_enabled\":%s,\"pitch_semitones\":%.4f,"
-        "\"limiter_enabled\":%s,\"limiter_ceiling_db\":%.4f}",
+        "\"limiter_enabled\":%s,\"limiter_ceiling_db\":%.4f,\"input_channel\":%u}",
         c.bypass_all ? "true" : "false",
         c.direct_monitor ? "true" : "false",
         c.monitor_processed ? "true" : "false",
@@ -90,10 +94,11 @@ std::string serialize_mic_cfg_json(const MicDspConfig& c) {
         c.ducking_enabled ? "true" : "false", c.ducking_depth_db,
         c.reverb_enabled ? "true" : "false", c.reverb_wet, c.reverb_room, c.reverb_damp,
         c.reverb_mode, c.pitch_enabled ? "true" : "false", c.pitch_semitones,
-        c.limiter_enabled ? "true" : "false", c.limiter_ceiling_db);
+        c.limiter_enabled ? "true" : "false", c.limiter_ceiling_db, c.input_channel);
     return std::string(buf);
 }
 
+namespace {
 std::optional<double> find_number(std::string_view json, std::string_view key) {
     const std::string needle = "\"" + std::string(key) + "\"";
     const size_t kp = json.find(needle);
@@ -124,6 +129,9 @@ std::optional<bool> find_bool(std::string_view json, std::string_view key) {
 
 MicDspConfig parse_mic_cfg_json(std::string_view json) {
     MicDspConfig c{};
+    if (auto v = find_number(json, "input_channel"); v && (*v == 1 || *v == 2)) {
+        c.input_channel = static_cast<uint32_t>(*v);
+    }
     if (auto v = find_bool(json, "bypass_all")) c.bypass_all = *v;
     if (auto v = find_bool(json, "direct_monitor")) c.direct_monitor = *v;
     if (auto v = find_bool(json, "monitor_processed")) c.monitor_processed = *v;
@@ -166,9 +174,16 @@ AudioEngine::~AudioEngine() {
 
 void AudioEngine::init_default_slots() {
     for (size_t i = 0; i < dsp::kDynamicMaxChannels; ++i) {
+        dynamic_mixer_.set_mic_duck_target(i, i == 2);
+        channels_[i].vad_endpoint_id.store(-1);
         channels_[i].occupied = false;
         channels_[i].stream_active.store(false, std::memory_order_relaxed);
         channels_[i].send_a1_rt.store(false, std::memory_order_relaxed);
+        channels_[i].dsp_config = {};
+        channels_[i].desired_input_id.clear();
+        channels_[i].send_gains.fill(1.f);
+        for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b)
+            dynamic_mixer_.set_channel_send(i, b, false, 1.f);
         channels_[i].info = DynamicChannelInfo{};
         channels_[i].info.channel_id = static_cast<uint32_t>(i);
         channels_[i].pair_group.clear();
@@ -205,10 +220,11 @@ void AudioEngine::init_default_slots() {
         mic.info.source_type = "hardware_input";
         mic.info.color = "#F59E0B";
         mic.info.is_system = false;
+        mic.info.muted = true;
         mic.info.send_b1 = true;
         mic.info.send_b2 = true;
         dynamic_mixer_.set_channel_active(1, true);
-        dynamic_mixer_.set_channel_mix(1, 1.0f, false, false, 0.0f);
+        dynamic_mixer_.set_channel_mix(1, 1.0f, true, false, 0.0f);
         dynamic_mixer_.set_channel_send(1, 2, true, 1.0f);
         dynamic_mixer_.set_channel_send(1, 3, true, 1.0f);
     }
@@ -253,6 +269,7 @@ void AudioEngine::init_default_slots() {
     const char* bus_ids[4] = {"A1", "A2", "B1", "B2"};
     const char* bus_names[4] = {"Headphones", "Speakers", "Mic Out", "Stream Mix"};
     for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
+        buses_[b].desired_output_id.clear();
         buses_[b].info = OutputBusInfo{};
         buses_[b].info.bus_id = bus_ids[b];
         buses_[b].info.role = bus_ids[b];
@@ -268,6 +285,8 @@ bool AudioEngine::start(void* shutdown_event, bool headless_test) {
     stop();
     shutdown_event_ = shutdown_event;
     headless_mode_ = headless_test;
+    routing_rules_.reset_storage(headless_test);
+    test_presets_.clear();
     last_recovery_check_ms_ = GetTickCount64();
     last_state_save_ms_ = last_recovery_check_ms_;
     state_dirty_.store(false, std::memory_order_relaxed);
@@ -304,12 +323,21 @@ bool AudioEngine::start(void* shutdown_event, bool headless_test) {
         init_default_slots();
     }
 
-    if (!control_server_.start(ATRISWAVE_PIPE_NAME_W, this)) {
+    if (!headless_test) {
+        launch_watchdog_if_present();
+        setup_vad_bridge_if_installed();
+        if (!load_persistent_state()) {
+            (void)auto_setup_defaults();
+        }
+    }
+
+    const std::wstring suffix = headless_test ? L".test." + std::to_wstring(GetCurrentProcessId()) : L"";
+    if (!control_server_.start((ATRISWAVE_PIPE_NAME_W + suffix).c_str(), this)) {
         stop();
         return false;
     }
 
-    if (!telemetry_.open(ATRISWAVE_TELEMETRY_SHM_NAME_W)) {
+    if (!telemetry_.open((ATRISWAVE_TELEMETRY_SHM_NAME_W + suffix).c_str())) {
         stop();
         return false;
     }
@@ -325,25 +353,16 @@ bool AudioEngine::start(void* shutdown_event, bool headless_test) {
     master_running_.store(true, std::memory_order_release);
     master_thread_ = std::thread(&AudioEngine::master_clock_loop, this);
 
-    if (!headless_test) {
-        (void)failsafe_.arm_current_system_defaults();
-        launch_watchdog_if_present();
-        setup_vad_bridge_if_installed();
-        if (!load_persistent_state()) {
-            (void)auto_setup_defaults();
-        }
-    }
-
     return true;
 }
 
 void AudioEngine::stop() {
+    if (!shutdown_event_ && !master_running_.load() && !master_stop_event_) return;
+    control_server_.stop();
     if (!headless_mode_ && state_dirty_.exchange(false, std::memory_order_acq_rel)) {
         save_persistent_state();
     }
     engine_state_.store(ATRISWAVE_ENGINE_STATE_STOPPED, std::memory_order_release);
-    control_server_.stop();
-
     master_running_.store(false, std::memory_order_release);
     if (master_stop_event_ != nullptr) {
         SetEvent(static_cast<HANDLE>(master_stop_event_));
@@ -362,20 +381,19 @@ void AudioEngine::stop() {
             ch.stream_active.store(false, std::memory_order_release);
             ch.vad_endpoint_id.store(-1, std::memory_order_release);
             ch.loopback_capture.stop();
-            ch.capture_stream.close();
+            ch.capture_stream->close();
         }
         for (auto& bus : buses_) {
             bus.stream_active.store(false, std::memory_order_release);
-            bus.render_stream.close();
+            bus.render_stream->close();
         }
     }
     vad_b1_active_.store(false, std::memory_order_release);
     vad_b2_active_.store(false, std::memory_order_release);
     vad_client_.close();
 
-    publish_telemetry_tick();
     telemetry_.close();
-    (void)failsafe_.disarm();
+    if (!headless_mode_) (void)failsafe_.restore_if_needed();
     if (watchdog_process_ != nullptr) {
         CloseHandle(static_cast<HANDLE>(watchdog_process_));
         watchdog_process_ = nullptr;
@@ -485,11 +503,11 @@ void AudioEngine::process_master_tick(size_t frames) noexcept {
         const int32_t vad_ep = channels_[ch].vad_endpoint_id.load(std::memory_order_acquire);
         if (vad_ep >= 0 && vad_client_.is_open()) {
             uint32_t got = 0u;
-            (void)vad_client_.read_render_pcm(
+            if (!vad_client_.read_render_pcm(
                 static_cast<uint32_t>(vad_ep),
                 vad_pcm_scratch_.data(),
                 static_cast<uint32_t>(frames),
-                got);
+                got)) xrun_count_.fetch_add(1, std::memory_order_relaxed);
             for (size_t i = 0; i < got; ++i) {
                 ch_in_l_[ch][i] = vad_pcm_scratch_[i * 2];
                 ch_in_r_[ch][i] = vad_pcm_scratch_[i * 2 + 1];
@@ -597,8 +615,9 @@ void AudioEngine::process_master_tick(size_t frames) noexcept {
         }
 
         if (ch == 1) {
+            const auto input = mic_pipeline_.atomic_params().input_channel.load(std::memory_order_relaxed);
             for (size_t i = 0; i < frames; ++i) {
-                mic_mono_scratch_[i] = ch_in_l_[1][i];
+                mic_mono_scratch_[i] = dsp::MicPipeline::select_input(input, ch_in_l_[1][i], ch_in_r_[1][i]);
             }
             mic_pipeline_.process(
                 mic_mono_scratch_.data(),
@@ -630,7 +649,10 @@ void AudioEngine::process_master_tick(size_t frames) noexcept {
         out_r[b] = bus_out_r_[b].data();
     }
 
-    dynamic_mixer_.process(in_l, in_r, out_l, out_r, frames);
+    for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
+        std::fill_n(out_l[b], frames, 0.0f);
+        std::fill_n(out_r[b], frames, 0.0f);
+    }
 
     // Mix Soundboard polyphonic voices into A1, B1, B2
     soundboard_.mix_into_buses(
@@ -639,22 +661,12 @@ void AudioEngine::process_master_tick(size_t frames) noexcept {
         bus_out_l_[3].data(), bus_out_r_[3].data(),
         frames);
 
-    // Sum low-latency Direct Monitor Sidetone into Bus A1 ONLY if Mic->A1 send is OFF (anti-double-audio)
-    if (channels_[1].stream_active.load(std::memory_order_acquire) &&
-        !channels_[1].send_a1_rt.load(std::memory_order_acquire)) {
-        for (size_t i = 0; i < frames; ++i) {
-            bus_out_l_[0][i] += mic_mon_l_[i];
-            bus_out_r_[0][i] += mic_mon_r_[i];
-        }
-    }
-
-    // Clamp A1, B1, B2 after post-limiter Soundboard + Sidetone summing
-    for (size_t b : {size_t{0}, size_t{2}, size_t{3}}) {
-        for (size_t i = 0; i < frames; ++i) {
-            bus_out_l_[b][i] = std::clamp(bus_out_l_[b][i], -0.95f, 0.95f);
-            bus_out_r_[b][i] = std::clamp(bus_out_r_[b][i], -0.95f, 0.95f);
-        }
-    }
+    // Include every source before bus gain, mute, limiting and metering.
+    const bool monitor = in_l[1] == mic_bcast_l_.data() &&
+                         !channels_[1].send_a1_rt.load(std::memory_order_acquire);
+    dynamic_mixer_.process(in_l, in_r, out_l, out_r, frames, true,
+                           monitor ? mic_mon_l_.data() : nullptr,
+                           monitor ? mic_mon_r_.data() : nullptr);
 
     for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
         if (!buses_[b].stream_active.load(std::memory_order_acquire)) {
@@ -853,10 +865,12 @@ void AudioEngine::on_shutdown() {
 }
 
 std::vector<audio::AudioDeviceInfo> AudioEngine::list_devices() {
+    if (headless_mode_) return {};
     return audio::WasapiDeviceEnumerator::enumerate_devices(false);
 }
 
 std::vector<audio::AudioSessionInfo> AudioEngine::list_sessions() {
+    if (headless_mode_) return {};
     return audio::AppRouter::list_sessions();
 }
 
@@ -874,7 +888,8 @@ bool AudioEngine::set_channel(const ChannelConfig& cfg) {
     dynamic_mixer_.set_channel_mix(
         cfg.channel_id, cfg.volume, cfg.muted, cfg.solo, channels_[cfg.channel_id].info.pan);
 
-    if (channels_[cfg.channel_id].info.source_type == "app_group") {
+    mark_state_dirty();
+    if (!headless_mode_ && channels_[cfg.channel_id].info.source_type == "app_group") {
         for (const auto& proc : channels_[cfg.channel_id].info.bound_apps) {
             (void)audio::AppRouter::set_app_session_volume_mute(proc, cfg.volume, cfg.muted);
         }
@@ -882,12 +897,18 @@ bool AudioEngine::set_channel(const ChannelConfig& cfg) {
     return true;
 }
 
+MicDspConfig AudioEngine::get_mic_dsp() {
+    std::lock_guard lock(config_mutex_);
+    return current_mic_cfg_;
+}
+
 bool AudioEngine::set_mic_dsp(const MicDspConfig& cfg) {
     {
         std::lock_guard lock(config_mutex_);
         current_mic_cfg_ = cfg;
+        mic_pipeline_.set_params(to_dsp_params(cfg));
+        dynamic_mixer_.set_mic_duck_depth(cfg.ducking_enabled && !cfg.bypass_all ? cfg.ducking_depth_db : 0.0f);
     }
-    mic_pipeline_.set_params(to_dsp_params(cfg));
     mark_state_dirty();
     return true;
 }
@@ -908,41 +929,55 @@ bool AudioEngine::select_devices(const std::string& input_id,
     return ok;
 }
 
+bool AudioEngine::start_loopback_locked(uint32_t channel_id, uint32_t pid) {
+    auto& ch = channels_[channel_id];
+    if (ch.loopback_capture.is_running() && ch.loopback_capture.target_pid() == pid) {
+        return true;
+    }
+    ch.stream_active.store(false, std::memory_order_release);
+    wait_for_master_tick_quiesce();
+    ch.loopback_capture.stop();
+    ch.input_ring.reset();
+    ch.pll_l.prepare(48000.0, 48000.0);
+    ch.capture_sr.store(48000, std::memory_order_relaxed);
+    ch.primed.store(false, std::memory_order_relaxed);
+    ch.leftover_count = 0;
+    ch.last_in_l = ch.last_in_r = 0.f;
+    const bool ok = !headless_mode_ && ch.loopback_capture.start(
+        pid, true, [this, channel_id](const float* data, uint32_t frames, uint32_t nch) {
+            on_channel_loopback(channel_id, data, frames, nch);
+        });
+    ch.stream_active.store(ok, std::memory_order_release);
+    return ok;
+}
+
 audio::RouteResult AudioEngine::route_app(uint32_t pid,
                                           const std::string& target_device_id,
                                           bool loopback_capture) {
-    if (loopback_capture) {
+    if (headless_mode_ || !pid) return {false, "unsupported", "No live target"};
+    if (!loopback_capture) {
+        return audio::AppRouter::route_app_to_device(pid, target_device_id);
+    }
+    // Reuse a running capture on repeated requests and release failed slots.
+    {
         std::lock_guard lock(state_mutex_);
-        uint32_t slot = 0;
-        for (uint32_t i = 2; i < dsp::kDynamicMaxChannels; ++i) {
-            if (!channels_[i].occupied) {
-                slot = i;
-                break;
+        for (const auto& ch : channels_) {
+            if (ch.occupied && ch.loopback_capture.is_running() && ch.loopback_capture.target_pid() == pid) {
+                return {true, "loopback_capture", "Process loopback capture active"};
             }
         }
-        if (slot == 0) {
-            return {false, "unsupported", "No free channel slots"};
-        }
-        channels_[slot].occupied = true;
-        channels_[slot].info.channel_id = slot;
-        channels_[slot].info.name = "Loopback " + std::to_string(pid);
-        channels_[slot].info.source_type = "process_loopback";
-        channels_[slot].info.echo_locked_a1_a2 = true;
-        channels_[slot].info.send_b2 = true;
-        dynamic_mixer_.set_channel_active(slot, true);
-        dynamic_mixer_.set_channel_send(slot, 3, true, 1.0f);
-
-        const bool ok = channels_[slot].loopback_capture.start(
-            pid,
-            true,
-            [this, slot](const float* data, uint32_t frames, uint32_t ch) {
-                on_channel_loopback(slot, data, frames, ch);
-            });
-        channels_[slot].stream_active.store(ok, std::memory_order_release);
-        return {ok, ok ? "loopback_capture" : "unsupported",
-                ok ? "Process loopback capture active" : "Process loopback unavailable"};
     }
-    return audio::AppRouter::route_app_to_device(pid, target_device_id);
+    const auto created = create_channel("Loopback " + std::to_string(pid), "process_loopback", {});
+    if (!created.ok) return {false, "unsupported", created.error};
+    {
+        std::lock_guard stream_lock(stream_config_mutex_);
+        std::lock_guard lock(state_mutex_);
+        if (start_loopback_locked(created.channel_id, pid)) {
+            return {true, "loopback_capture", "Process loopback capture active"};
+        }
+    }
+    (void)delete_channel(created.channel_id);
+    return {false, "unsupported", "Process loopback unavailable"};
 }
 
 bool AudioEngine::save_preset(const std::string& name) {
@@ -950,11 +985,27 @@ bool AudioEngine::save_preset(const std::string& name) {
     {
         std::lock_guard lock(config_mutex_);
         copy = current_mic_cfg_;
+        if (headless_mode_) {
+            if (name.empty()) return false;
+            test_presets_[name] = copy;
+            return true;
+        }
     }
     return audio::ConfigStore::save_preset(name, serialize_mic_cfg_json(copy));
 }
 
 std::optional<MicDspConfig> AudioEngine::load_preset(const std::string& name) {
+    if (headless_mode_) {
+        MicDspConfig copy{};
+        {
+            std::lock_guard lock(config_mutex_);
+            auto it = test_presets_.find(name);
+            if (it == test_presets_.end()) return std::nullopt;
+            copy = it->second;
+        }
+        (void)set_mic_dsp(copy);
+        return copy;
+    }
     const auto json = audio::ConfigStore::load_preset(name);
     if (!json.has_value()) {
         return std::nullopt;
@@ -965,11 +1016,23 @@ std::optional<MicDspConfig> AudioEngine::load_preset(const std::string& name) {
 }
 
 std::vector<std::string> AudioEngine::list_presets() {
+    if (headless_mode_) {
+        std::lock_guard lock(config_mutex_);
+        std::vector<std::string> names;
+        for (const auto& item : test_presets_) names.push_back(item.first);
+        return names;
+    }
     return audio::ConfigStore::list_presets();
 }
 
 audio::DriverStatus AudioEngine::get_driver_status() {
-    return audio::DriverBridge::probe_driver();
+    if (headless_mode_) return {};
+    auto status = audio::DriverBridge::probe_driver();
+    if (status.driver_installed && !vad_client_.is_open()) {
+        status.driver_installed = false;
+        status.fallback_mode = "vad_endpoints_unavailable";
+    }
+    return status;
 }
 
 std::vector<audio::RoutingRule> AudioEngine::list_routing_rules() {
@@ -979,12 +1042,12 @@ std::vector<audio::RoutingRule> AudioEngine::list_routing_rules() {
 ControlServer::RoutingRuleApplyResult AudioEngine::set_routing_rule(const audio::RoutingRule& rule) {
     ControlServer::RoutingRuleApplyResult result{};
     result.saved = routing_rules_.set_rule(rule);
-    if (!result.saved) {
+    if (!result.saved || headless_mode_) {
         return result;
     }
     const auto sessions = audio::AppRouter::list_sessions();
     for (const auto& s : sessions) {
-        if (_stricmp(s.process_name.c_str(), rule.process_name.c_str()) == 0) {
+        if (!s.is_capture && _stricmp(s.process_name.c_str(), rule.process_name.c_str()) == 0) {
             const auto route_res = route_app(s.pid, rule.target_device_id, rule.loopback_capture);
             result.applied = route_res.ok;
             result.method = route_res.method;
@@ -995,10 +1058,16 @@ ControlServer::RoutingRuleApplyResult AudioEngine::set_routing_rule(const audio:
 }
 
 bool AudioEngine::delete_routing_rule(const std::string& process_name) {
+    for (const auto& channel : list_channels()) {
+        if (std::any_of(channel.bound_apps.begin(), channel.bound_apps.end(), [&](const auto& name) {
+                return _stricmp(name.c_str(), process_name.c_str()) == 0;
+            })) return unbind_app_from_channel(process_name, channel.channel_id).ok;
+    }
     return routing_rules_.delete_rule(process_name);
 }
 
 uint32_t AudioEngine::apply_routing_rules() {
+    if (headless_mode_) return 0;
     const auto rules = routing_rules_.list_rules();
     if (rules.empty()) {
         return 0;
@@ -1006,9 +1075,19 @@ uint32_t AudioEngine::apply_routing_rules() {
     const auto sessions = audio::AppRouter::list_sessions();
     uint32_t applied_count = 0;
     for (const auto& s : sessions) {
+        if (s.is_capture) continue;
         for (const auto& r : rules) {
             if (_stricmp(s.process_name.c_str(), r.process_name.c_str()) == 0) {
-                const auto res = route_app(s.pid, r.target_device_id, r.loopback_capture);
+                // Only reapply a rule to its original live slot. Reusing a deleted ID
+                // must never move an app onto a different device.
+                const auto channels = list_channels();
+                const auto ch = std::find_if(channels.begin(), channels.end(), [&](const auto& item) {
+                    return item.channel_id == r.channel_id && item.channel_id >= 2 &&
+                        (r.loopback_capture ? item.source_type == "process_loopback"
+                                            : !r.target_device_id.empty() && item.device_id == r.target_device_id);
+                });
+                if (ch == channels.end()) break;
+                const auto res = bind_app_to_channel(r.process_name, r.channel_id);
                 if (res.ok) {
                     ++applied_count;
                 }
@@ -1025,206 +1104,246 @@ std::vector<DynamicChannelInfo> AudioEngine::list_channels() {
     for (const auto& ch : channels_) {
         if (ch.occupied) {
             out.push_back(ch.info);
+            out.back().dsp_config = ch.dsp_config;
+            out.back().source_ready = ch.stream_active.load(std::memory_order_acquire);
+            out.back().chatmix = chatmix_balance_.load(std::memory_order_acquire);
         }
     }
     return out;
 }
 
+namespace {
+bool is_duck_target(std::string_view name) {
+    return name == "Game" || name == "Media" || name == "Oyun" || name == "Medya";
+}
+}
+
 V2CommandResult AudioEngine::create_channel(const std::string& name,
                                             const std::string& source_type,
                                             const std::string& color) {
-    if (name.empty()) {
-        return {false, "invalid_name", 0};
+    return create_channel_at(name, source_type, color, UINT32_MAX);
+}
+
+V2CommandResult AudioEngine::create_channel_at(const std::string& name,
+                                               const std::string& source_type,
+                                               const std::string& color,
+                                               uint32_t preferred_id, int32_t preferred_slot) {
+    if (name.empty()) return {false, "invalid_name", 0};
+    const std::string type = source_type.empty() ? "app_group" : source_type;
+    const bool group = type == "app_group" || type == "virtual_endpoint";
+    if (!group && type != "hardware_input" && type != "process_loopback") {
+        return {false, "invalid_source_type", 0};
     }
-    int32_t allocated_vad_slot = -1;
-    uint32_t created_id = 0;
+    std::lock_guard stream_lock(stream_config_mutex_);
+    uint32_t id = 4;
+    int32_t slot = -1;
     {
         std::lock_guard lock(state_mutex_);
-        bool found = false;
-        for (uint32_t i = 2; i < dsp::kDynamicMaxChannels; ++i) {
-            if (!channels_[i].occupied) {
-                auto& ch = channels_[i];
-                ch.occupied = true;
-                ch.stream_active.store(false, std::memory_order_release);
-                ch.vad_endpoint_id.store(-1, std::memory_order_release);
-                ch.pair_group.clear();
-                ch.info = DynamicChannelInfo{};
-                ch.info.channel_id = i;
-                ch.info.name = name;
-                ch.info.source_type = source_type.empty() ? "app_group" : source_type;
-                ch.info.color = color.empty() ? "#6366F1" : color;
-                ch.info.is_system = false;
-                ch.info.echo_locked_a1_a2 = (ch.info.source_type == "process_loopback");
-                ch.info.send_a1 = !ch.info.echo_locked_a1_a2;
-                ch.send_a1_rt.store(ch.info.send_a1, std::memory_order_release);
-                ch.info.send_b2 = true;
-
-                dynamic_mixer_.set_channel_active(i, true);
-                dynamic_mixer_.set_channel_mix(i, 1.0f, false, false, 0.0f);
-                dynamic_mixer_.set_channel_send(i, 0, ch.info.send_a1, 1.0f);
-                dynamic_mixer_.set_channel_send(i, 1, false, 1.0f);
-                dynamic_mixer_.set_channel_send(i, 2, false, 1.0f);
-                dynamic_mixer_.set_channel_send(i, 3, ch.info.send_b2, 1.0f);
-
-                if (vad_client_.is_open() &&
-                    (ch.info.source_type == "app_group" || ch.info.source_type == "virtual_endpoint")) {
-                    allocated_vad_slot = allocate_vad_render_slot_locked(name);
-                    if (allocated_vad_slot >= 0) {
-                        ch.vad_endpoint_id.store(allocated_vad_slot, std::memory_order_release);
-                        ch.stream_active.store(true, std::memory_order_release);
-                    }
-                }
-                created_id = i;
-                found = true;
-                break;
-            }
+        for (; id < channels_.size(); ++id) {
+            if (!channels_[id].occupied && (preferred_id == UINT32_MAX || preferred_id == id)) break;
         }
-        if (!found) {
-            return {false, "max_channels_reached", 0};
+        if (id >= channels_.size()) return {false, "max_channels_reached", 0};
+        if (group && vad_client_.is_open()) {
+            if (preferred_slot >= 5 && preferred_slot < static_cast<int32_t>(ATRISWAVE_VAD_ENDPOINT_COUNT)) {
+                if (std::any_of(channels_.begin(), channels_.end(), [&](const auto& ch) {
+                        return ch.occupied && ch.vad_endpoint_id.load() == preferred_slot;
+                    })) return {false, "virtual_endpoint_in_use", 0};
+                slot = preferred_slot;
+            } else {
+                slot = allocate_vad_render_slot_locked(name);
+            }
+            if (slot < 0) return {false, "no_virtual_endpoint_available", 0};
         }
     }
 
-    if (allocated_vad_slot >= 0) {
-        (void)vad_client_.set_endpoint_connected(static_cast<uint32_t>(allocated_vad_slot), true);
-        const std::string vad_dev_id = find_vad_mmdevice_id(static_cast<uint32_t>(allocated_vad_slot));
-        if (!vad_dev_id.empty()) {
-            std::lock_guard lock(state_mutex_);
-            if (channels_[created_id].occupied) {
-                channels_[created_id].info.device_id = vad_dev_id;
-            }
+    std::string device_id;
+    if (slot >= 0) {
+        const auto endpoint = static_cast<uint32_t>(slot);
+        if (!vad_client_.set_endpoint_connected(endpoint, true)) {
+            return {false, "virtual_endpoint_connect_failed", 0};
         }
+        // The MMDevice notification can arrive after the jack state changes.
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            device_id = find_vad_mmdevice_id(endpoint);
+            if (!device_id.empty()) break;
+        }
+        if (device_id.empty()) {
+            if (slot >= 5) (void)vad_client_.set_endpoint_connected(endpoint, false);
+            return {false, "virtual_endpoint_not_found", 0};
+        }
+    } else if (headless_mode_ && group) {
+        device_id = "mock:channel-" + std::to_string(id);
+    } else if (type == "virtual_endpoint") {
+        return {false, "virtual_driver_unavailable", 0};
     }
-    return {true, {}, created_id};
+
+    std::lock_guard lock(state_mutex_);
+    auto& ch = channels_[id];
+    ch.occupied = true;
+    ch.pair_group.clear();
+    ch.desired_input_id.clear();
+    ch.dsp_config = ChannelDspConfig{};
+    ch.dsp_config.channel_id = id;
+    ch.send_gains.fill(1.f);
+    ch.info = DynamicChannelInfo{};
+    ch.info.channel_id = id;
+    ch.info.name = name;
+    ch.info.source_type = type;
+    ch.info.color = color.empty() ? "#6366F1" : color;
+    ch.info.echo_locked_a1_a2 = type == "process_loopback";
+    ch.info.device_id = device_id;
+    ch.info.send_a1 = !ch.info.echo_locked_a1_a2;
+    ch.info.send_b2 = true;
+    ch.send_a1_rt.store(ch.info.send_a1, std::memory_order_release);
+    dynamic_mixer_.set_channel_mix(id, 1.f, false, false, 0.f);
+    dynamic_mixer_.set_channel_balance_gain(id, 1.f);
+    dynamic_mixer_.set_mic_duck_target(id, is_duck_target(name));
+    dynamic_mixer_.set_channel_dsp(id, false, 30.f, 0.f, 500.f, 0.f, 2500.f, 0.f, 0.f,
+                                   false, -18.f, 3.f, 0.f, -1, -12.f);
+    dynamic_mixer_.set_channel_send(id, 0, ch.info.send_a1, 1.f);
+    dynamic_mixer_.set_channel_send(id, 1, false, 1.f);
+    dynamic_mixer_.set_channel_send(id, 2, false, 1.f);
+    dynamic_mixer_.set_channel_send(id, 3, true, 1.f);
+    dynamic_mixer_.set_channel_active(id, true);
+    ch.vad_endpoint_id.store(slot, std::memory_order_release);
+    ch.stream_active.store(slot >= 0, std::memory_order_release);
+    mark_state_dirty();
+    return {true, {}, id};
 }
 
 V2CommandResult AudioEngine::delete_channel(uint32_t channel_id) {
-    if (channel_id == 0) {
-        return {false, "cannot_delete_system_channel", channel_id};
-    }
-    if (channel_id >= dsp::kDynamicMaxChannels) {
-        return {false, "invalid_channel_id", channel_id};
-    }
-    int32_t released_vad_slot = -1;
-    std::vector<std::string> apps_to_return;
-    std::string system_dev_id;
-    {
-        std::lock_guard lock(state_mutex_);
-        if (!channels_[channel_id].occupied) {
-            return {false, "channel_not_found", channel_id};
-        }
-        released_vad_slot = channels_[channel_id].vad_endpoint_id.exchange(-1, std::memory_order_acq_rel);
-        apps_to_return = channels_[channel_id].info.bound_apps;
-        system_dev_id = channels_[0].info.device_id;
-        channels_[channel_id].stream_active.store(false, std::memory_order_release);
-        channels_[channel_id].loopback_capture.stop();
-        channels_[channel_id].capture_stream.close();
-        channels_[channel_id].occupied = false;
-        channels_[channel_id].info = DynamicChannelInfo{};
-        channels_[channel_id].pair_group.clear();
-        dynamic_mixer_.set_channel_active(channel_id, false);
-    }
+    if (channel_id < 4) return {false, "cannot_delete_system_channel", channel_id};
+    if (channel_id >= channels_.size()) return {false, "invalid_channel_id", channel_id};
 
-    for (const auto& proc : apps_to_return) {
-        (void)routing_rules_.delete_rule(proc);
-        route_process_instances_to_device(proc, system_dev_id);
+    std::lock_guard stream_lock(stream_config_mutex_);
+    std::lock_guard lock(state_mutex_);
+    auto& ch = channels_[channel_id];
+    if (!ch.occupied) return {false, "channel_not_found", channel_id};
+    for (const auto& proc : ch.info.bound_apps) {
+        if (ch.info.source_type != "process_loopback" &&
+            !route_process_instances_to_device(proc, channels_[0].info.device_id)) {
+            return {false, "return_to_system_failed", channel_id};
+        }
+        if (routing_rules_.find_rule(proc) && !routing_rules_.delete_rule(proc)) {
+            return {false, "routing_rule_delete_failed", channel_id};
+        }
     }
-    if (released_vad_slot >= 5 && vad_client_.is_open()) {
-        /* Keep core default slots (System=0, Game=3, Chat=4) connected; unplug dynamic slots 5..15 */
-        (void)vad_client_.set_endpoint_connected(static_cast<uint32_t>(released_vad_slot), false);
+    const int32_t slot = ch.vad_endpoint_id.exchange(-1, std::memory_order_acq_rel);
+    ch.stream_active.store(false, std::memory_order_release);
+    ch.active_capture.store(nullptr, std::memory_order_release);
+    dynamic_mixer_.set_channel_active(channel_id, false);
+    wait_for_master_tick_quiesce();
+    ch.loopback_capture.stop();
+    ch.capture_stream->close();
+    ch.occupied = false;
+    ch.info = DynamicChannelInfo{};
+    ch.pair_group.clear();
+    ch.desired_input_id.clear();
+    mark_state_dirty();
+    if (slot >= 5 && vad_client_.is_open()) {
+        (void)vad_client_.set_endpoint_connected(static_cast<uint32_t>(slot), false);
     }
     return {true, {}, channel_id};
 }
 
 V2CommandResult AudioEngine::rename_channel(uint32_t channel_id, const std::string& name) {
-    if (channel_id >= dsp::kDynamicMaxChannels || name.empty()) {
-        return {false, "invalid_params", channel_id};
-    }
+    if (channel_id >= channels_.size() || name.empty()) return {false, "invalid_params", channel_id};
     std::lock_guard lock(state_mutex_);
-    if (!channels_[channel_id].occupied) {
-        return {false, "channel_not_found", channel_id};
-    }
+    if (!channels_[channel_id].occupied) return {false, "channel_not_found", channel_id};
     channels_[channel_id].info.name = name;
+    dynamic_mixer_.set_mic_duck_target(channel_id, channel_id == 2 || is_duck_target(name));
+    mark_state_dirty();
     return {true, {}, channel_id};
 }
 
 V2CommandResult AudioEngine::bind_channel_source(uint32_t channel_id,
                                                  const std::string& source_type,
                                                  const std::string& device_id) {
-    if (channel_id >= dsp::kDynamicMaxChannels) {
-        return {false, "invalid_channel_id", channel_id};
-    }
-    const std::string new_pair = resolve_pair_group(device_id);
-
     std::lock_guard stream_lock(stream_config_mutex_);
+    return bind_input_locked(channel_id, source_type, device_id);
+}
+
+V2CommandResult AudioEngine::bind_input_locked(uint32_t channel_id,
+                                               const std::string& source_type,
+                                               const std::string& device_id) {
+    if (channel_id >= channels_.size()) return {false, "invalid_channel_id", channel_id};
+    if (source_type != "hardware_input" && source_type != "virtual_endpoint" && source_type != "app_group") {
+        return {false, "invalid_source_type", channel_id};
+    }
+    std::lock_guard lock(state_mutex_);
     auto& ch = channels_[channel_id];
-
-    {
-        std::lock_guard lock(state_mutex_);
-        if (!ch.occupied) {
-            return {false, "channel_not_found", channel_id};
+    if (!ch.occupied) return {false, "channel_not_found", channel_id};
+    if (ch.vad_endpoint_id.load() >= 0) {
+        if (ch.info.device_id == device_id && ch.info.source_type == source_type) return {true, {}, channel_id};
+        return {false, "native_source_reserved", channel_id};
+    }
+    auto fail = [&](const char* error) -> V2CommandResult {
+        // Never replace a working stream on a failed user selection. An
+        // invalidated stream keeps its desired ID to survive an unplug.
+        if (!headless_mode_ && !ch.capture_stream->is_running()) {
+            ch.stream_active.store(false, std::memory_order_release);
+            ch.info.device_id.clear();
+            ch.desired_input_id = device_id;
         }
-
-        const bool sends[4] = {ch.info.send_a1, ch.info.send_a2, ch.info.send_b1, ch.info.send_b2};
-        for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
-            if (sends[b] && would_create_feedback_loop_locked(
-                                channel_id, device_id, new_pair, b, buses_[b].info.device_id, buses_[b].pair_group)) {
-                return {false, "feedback_loop_detected", channel_id};
-            }
-        }
-
-        ch.stream_active.store(false, std::memory_order_release);
-        ch.info.source_type = source_type;
-        ch.info.device_id = device_id;
-        ch.pair_group = new_pair;
-        ch.info.echo_locked_a1_a2 = (source_type == "process_loopback");
-        if (ch.info.echo_locked_a1_a2) {
-            ch.info.send_a1 = false;
-            ch.send_a1_rt.store(false, std::memory_order_release);
-            ch.info.send_a2 = false;
-            dynamic_mixer_.set_channel_send(channel_id, 0, false, 1.0f);
-            dynamic_mixer_.set_channel_send(channel_id, 1, false, 1.0f);
+        return {false, error, channel_id};
+    };
+    const bool mock = headless_mode_ && device_id.starts_with("mock:");
+    std::string pair;
+    auto direction = audio::StreamDirection::Capture;
+    if (!device_id.empty() && !mock) {
+        if (headless_mode_) return {false, "input_device_not_found", channel_id};
+        const auto devices = audio::WasapiDeviceEnumerator::enumerate_devices(false);
+        const auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& d) { return d.id == device_id; });
+        if (it == devices.end()) return fail("input_device_not_found");
+        if (it->is_capture && it->virtual_pair_group.starts_with("atriswave-vad-"))
+            return {false, "feedback_loop_detected", channel_id};
+        if (!it->is_capture && channel_id == 1) return {false, "microphone_requires_capture", channel_id};
+        if (!it->is_capture) direction = audio::StreamDirection::Loopback;
+        pair = it->virtual_pair_group;
+    }
+    const bool sends[] = {ch.info.send_a1, ch.info.send_a2, ch.info.send_b1, ch.info.send_b2};
+    for (size_t b = 0; b < buses_.size(); ++b) {
+        if (sends[b] && would_create_feedback_loop_locked(
+                channel_id, device_id, pair, b, buses_[b].info.device_id, buses_[b].pair_group)) {
+            return {false, "feedback_loop_detected", channel_id};
         }
     }
+    if (ch.info.source_type != source_type || (!ch.info.bound_apps.empty() &&
+            device_id != ch.info.device_id && device_id != ch.desired_input_id)) {
+        return {false, "source_in_use", channel_id};
+    }
 
-    wait_for_master_tick_quiesce();
-    ch.loopback_capture.stop();
-    ch.capture_stream.close();
-    ch.vad_endpoint_id.store(-1, std::memory_order_release);
-
-    if ((source_type == "hardware_input" || source_type == "virtual_endpoint" || source_type == "app_group") &&
-        !device_id.empty()) {
-        // Detect whether device_id is a Render endpoint (open as WASAPI Loopback) or Capture endpoint
-        bool is_render_endpoint = false;
-        const auto all_devs = audio::WasapiDeviceEnumerator::enumerate_devices(false);
-        for (const auto& d : all_devs) {
-            if (d.id == device_id) {
-                is_render_endpoint = !d.is_capture;
-                break;
-            }
-        }
-        const audio::StreamDirection open_dir = is_render_endpoint
-            ? audio::StreamDirection::Loopback
-            : audio::StreamDirection::Capture;
-
-        if (ch.capture_stream.open(device_id, open_dir)) {
-            const uint32_t cap_sr = ch.capture_stream.sample_rate();
-            ch.pll_l.prepare(static_cast<double>(cap_sr), 48000.0);
-            ch.input_ring.reset();
-            ch.leftover_count = 0;
-            ch.last_in_l = 0.0f;
-            ch.last_in_r = 0.0f;
-            ch.primed.store(false, std::memory_order_release);
-            ch.capture_sr.store(cap_sr, std::memory_order_relaxed);
-            if (ch.capture_stream.start([this, channel_id](float* data, uint32_t frames, uint32_t nch) {
+    auto next = std::make_unique<audio::WasapiStream>();
+    const bool live = !device_id.empty() && !mock;
+    if (live) {
+        if (!next->open(device_id, direction)) return fail("input_open_failed");
+        if (!next->start([this, channel_id, token = next.get()](float* data, uint32_t frames, uint32_t nch) {
+                if (channels_[channel_id].active_capture.load(std::memory_order_acquire) == token) {
                     on_channel_capture(channel_id, data, frames, nch);
-                })) {
-                ch.stream_active.store(true, std::memory_order_release);
-            }
-        }
+                }
+            })) return fail("input_start_failed");
     }
-    if (channel_id == 1) {
-        mark_state_dirty();
+
+    ch.stream_active.store(false, std::memory_order_release);
+    ch.active_capture.store(nullptr, std::memory_order_release);
+    wait_for_master_tick_quiesce();
+    ch.capture_stream = std::move(next);
+    ch.info.device_id = device_id;
+    ch.desired_input_id = device_id;
+    ch.pair_group = pair;
+    if (live) {
+        const auto rate = ch.capture_stream->sample_rate();
+        ch.pll_l.prepare(static_cast<double>(rate), 48000.0);
+        ch.input_ring.reset();
+        ch.leftover_count = 0;
+        ch.last_in_l = ch.last_in_r = 0.f;
+        ch.primed.store(false, std::memory_order_relaxed);
+        ch.capture_sr.store(rate, std::memory_order_relaxed);
+        ch.active_capture.store(ch.capture_stream.get(), std::memory_order_release);
+        ch.stream_active.store(true, std::memory_order_release);
     }
+    mark_state_dirty();
     return {true, {}, channel_id};
 }
 
@@ -1242,98 +1361,113 @@ V2CommandResult AudioEngine::bind_output_bus(const std::string& bus_id,
                                              const std::string& device_id,
                                              float volume,
                                              bool muted) {
-    const int b_idx = bus_index_from_id(bus_id);
-    if (b_idx < 0) {
-        return {false, "invalid_bus_id", 0};
-    }
-    const size_t bus_idx = static_cast<size_t>(b_idx);
-    const float clamped_vol = std::clamp(volume, 0.0f, 2.0f);
-
+    const int idx = bus_index_from_id(bus_id);
+    if (idx < 0) return {false, "invalid_bus_id", 0};
     std::lock_guard stream_lock(stream_config_mutex_);
+    return bind_output_locked(static_cast<size_t>(idx), device_id, volume, muted);
+}
+
+V2CommandResult AudioEngine::bind_output_locked(size_t bus_idx, const std::string& device_id,
+                                                float volume, bool muted) {
+    std::lock_guard lock(state_mutex_);
     auto& bus = buses_[bus_idx];
-
-    {
-        std::lock_guard lock(state_mutex_);
-        const bool same_device = (bus.info.device_id == device_id);
-        const bool already_healthy =
-            device_id.empty() ||
-            (bus.stream_active.load(std::memory_order_acquire) && !bus.render_stream.is_device_invalidated());
-        if (same_device && already_healthy) {
-            bus.info.volume = clamped_vol;
-            bus.info.muted = muted;
-            dynamic_mixer_.set_bus_mix(bus_idx, bus.info.volume, bus.info.muted);
-            mark_state_dirty();
-            return {true, {}, 0};
-        }
-    }
-
-    std::string dev_name;
-    bool dev_virtual = false;
-    std::string bus_pair;
-    if (!device_id.empty()) {
-        const auto devices = audio::WasapiDeviceEnumerator::enumerate_devices(false);
-        for (const auto& d : devices) {
-            if (d.id == device_id) {
-                dev_name = d.name;
-                dev_virtual = d.is_virtual;
-                bus_pair = d.virtual_pair_group;
-                break;
-            }
-        }
-    }
-
-    {
-        std::lock_guard lock(state_mutex_);
-        for (uint32_t c = 0; c < dsp::kDynamicMaxChannels; ++c) {
-            if (!channels_[c].occupied) {
-                continue;
-            }
-            const auto& ci = channels_[c].info;
-            const bool sent = (bus_idx == 0 && ci.send_a1) || (bus_idx == 1 && ci.send_a2) ||
-                              (bus_idx == 2 && ci.send_b1) || (bus_idx == 3 && ci.send_b2);
-            if (sent && would_create_feedback_loop_locked(
-                            c, ci.device_id, channels_[c].pair_group, bus_idx, device_id, bus_pair)) {
-                return {false, "feedback_loop_detected", c};
-            }
-        }
-
-        bus.stream_active.store(false, std::memory_order_release);
-        bus.info.device_id = device_id;
-        bus.info.device_name = dev_name;
-        bus.info.is_virtual = dev_virtual;
-        bus.pair_group = bus_pair;
-        bus.info.volume = clamped_vol;
+    const auto gain = std::clamp(volume, 0.f, 2.f);
+    const bool native_active = (bus_idx == 2 && vad_b1_active_.load()) ||
+                               (bus_idx == 3 && vad_b2_active_.load());
+    const bool healthy = native_active || bus.render_stream->is_running();
+    auto update_mix = [&] {
+        bus.info.volume = gain;
         bus.info.muted = muted;
-        bus.info.active = false;
-        dynamic_mixer_.set_bus_mix(bus_idx, bus.info.volume, bus.info.muted);
+        dynamic_mixer_.set_bus_mix(bus_idx, gain, muted);
+        mark_state_dirty();
+    };
+    if (bus.info.device_id == device_id && !device_id.empty() && healthy) {
+        update_mix();
+        return {true, {}, 0};
     }
+    auto fail = [&](const char* error) -> V2CommandResult {
+        if (!headless_mode_ && !healthy) {
+            bus.stream_active.store(false, std::memory_order_release);
+            bus.info.active = false;
+            bus.info.device_id.clear();
+            bus.info.device_name.clear();
+            bus.desired_output_id = device_id;
+            bus.info.volume = gain;
+            bus.info.muted = muted;
+        }
+        return {false, error, 0};
+    };
 
-    wait_for_master_tick_quiesce();
-    bus.render_stream.close();
-
-    if (!device_id.empty()) {
-        if (bus.render_stream.open(device_id, audio::StreamDirection::Render)) {
-            const uint32_t ren_sr = bus.render_stream.sample_rate();
-            bus.pll_l.prepare(48000.0, static_cast<double>(ren_sr));
-            bus.output_ring.reset();
-            bus.leftover_count = 0;
-            bus.last_out_l = 0.0f;
-            bus.last_out_r = 0.0f;
-            bus.render_sr.store(ren_sr, std::memory_order_relaxed);
-            const size_t prefill = std::min<size_t>(ren_sr / 50u, 2048u);
-            for (size_t i = 0; i < prefill; ++i) {
-                (void)bus.output_ring.try_push(StereoFrame{0.0f, 0.0f});
-            }
-            if (bus.render_stream.start([this, bus_idx](float* data, uint32_t frames, uint32_t nch) {
-                    on_bus_render(bus_idx, data, frames, nch);
-                })) {
-                std::lock_guard lock(state_mutex_);
-                bus.stream_active.store(true, std::memory_order_release);
-                bus.info.active = true;
-            }
+    const bool mock = headless_mode_ && device_id.starts_with("mock:");
+    bool native = false;
+    audio::AudioDeviceInfo device{};
+    if (!device_id.empty() && !mock) {
+        if (headless_mode_) return {false, "output_device_not_found", 0};
+        const auto devices = audio::WasapiDeviceEnumerator::enumerate_devices(false);
+        const auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& d) { return d.id == device_id; });
+        if (it == devices.end()) return fail("output_device_not_found");
+        device = *it;
+        if (device.is_capture) {
+            native = bus_idx >= 2 && vad_client_.is_open() &&
+                     device_id == find_vad_mmdevice_id(static_cast<uint32_t>(bus_idx - 1));
+            if (!native) return {false, "invalid_output_direction", 0};
+        } else if (device.virtual_pair_group.starts_with("atriswave-vad-")) {
+            // A render slot is a mixer input. Feeding it from an output bus
+            // can create a loop through System, Game or Chat.
+            return {false, "feedback_loop_detected", 0};
         }
     }
-    mark_state_dirty();
+    for (uint32_t c = 0; c < channels_.size(); ++c) {
+        const auto& ch = channels_[c];
+        if (!ch.occupied) continue;
+        const auto& ci = ch.info;
+        const bool sends[] = {ci.send_a1, ci.send_a2, ci.send_b1, ci.send_b2};
+        if (sends[bus_idx] && would_create_feedback_loop_locked(
+                c, ci.device_id, ch.pair_group, bus_idx, device_id, device.virtual_pair_group)) {
+            return {false, "feedback_loop_detected", c};
+        }
+    }
+
+    const bool live = !device_id.empty() && !native && !mock;
+    auto next = std::make_unique<audio::WasapiStream>();
+    if (live) {
+        if (!next->open(device_id, audio::StreamDirection::Render)) return fail("output_open_failed");
+        if (!next->start([this, bus_idx, token = next.get()](float* data, uint32_t frames, uint32_t nch) {
+                if (buses_[bus_idx].active_render.load(std::memory_order_acquire) == token) {
+                    on_bus_render(bus_idx, data, frames, nch);
+                } else {
+                    std::fill_n(data, static_cast<size_t>(frames) * nch, 0.f);
+                }
+            })) return fail("output_start_failed");
+    }
+
+    bus.stream_active.store(false, std::memory_order_release);
+    bus.active_render.store(nullptr, std::memory_order_release);
+    if (bus_idx == 2) vad_b1_active_.store(false, std::memory_order_release);
+    if (bus_idx == 3) vad_b2_active_.store(false, std::memory_order_release);
+    wait_for_master_tick_quiesce();
+    bus.render_stream = std::move(next);
+    bus.desired_output_id = device_id;
+    bus.info.device_id = device_id;
+    bus.info.device_name = device.name;
+    bus.info.is_virtual = device.is_virtual;
+    bus.pair_group = device.virtual_pair_group;
+    bus.info.active = live || native || mock;
+    update_mix();
+    if (native) {
+        (bus_idx == 2 ? vad_b1_active_ : vad_b2_active_).store(true, std::memory_order_release);
+    } else if (live) {
+        const auto rate = bus.render_stream->sample_rate();
+        bus.pll_l.prepare(48000.0, static_cast<double>(rate));
+        bus.output_ring.reset();
+        bus.leftover_count = 0;
+        bus.last_out_l = bus.last_out_r = 0.f;
+        bus.render_sr.store(rate, std::memory_order_relaxed);
+        const auto prefill = std::min<size_t>(rate / 50u, 2048u);
+        for (size_t i = 0; i < prefill; ++i) (void)bus.output_ring.try_push(StereoFrame{});
+        bus.active_render.store(bus.render_stream.get(), std::memory_order_release);
+        bus.stream_active.store(true, std::memory_order_release);
+    }
     return {true, {}, 0};
 }
 
@@ -1400,7 +1534,10 @@ V2CommandResult AudioEngine::set_channel_send(uint32_t channel_id,
     else if (bus_idx == 2) ch.info.send_b1 = enabled;
     else if (bus_idx == 3) ch.info.send_b2 = enabled;
 
+    send_gain = std::clamp(send_gain, 0.f, 2.f);
     dynamic_mixer_.set_channel_send(channel_id, bus_idx, enabled, send_gain);
+    ch.send_gains[bus_idx] = send_gain;
+    mark_state_dirty();
     return {true, {}, channel_id};
 }
 
@@ -1419,6 +1556,17 @@ V2CommandResult AudioEngine::set_channel_dsp(const ChannelDspConfig& cfg) {
     info.pan = cfg.pan;
 
     dynamic_mixer_.set_channel_mix(cfg.channel_id, cfg.volume, cfg.muted, cfg.solo, cfg.pan);
+    auto& saved = channels_[cfg.channel_id].dsp_config;
+    mark_state_dirty();
+    if (cfg.mix_only) {
+        saved.channel_id = cfg.channel_id;
+        saved.volume = cfg.volume;
+        saved.muted = cfg.muted;
+        saved.solo = cfg.solo;
+        saved.pan = cfg.pan;
+        return {true, {}, cfg.channel_id};
+    }
+    saved = cfg;
     dynamic_mixer_.set_channel_dsp(
         cfg.channel_id,
         cfg.eq_enabled,
@@ -1440,124 +1588,118 @@ V2CommandResult AudioEngine::set_channel_dsp(const ChannelDspConfig& cfg) {
 
 V2CommandResult AudioEngine::bind_app_to_channel(const std::string& process_name,
                                                  uint32_t channel_id) {
-    if (process_name.empty() || channel_id >= dsp::kDynamicMaxChannels) {
+    if (process_name.empty() || channel_id >= channels_.size()) {
         return {false, "invalid_params", channel_id};
     }
-    std::string target_device_id;
-    {
-        std::lock_guard lock(state_mutex_);
-        if (!channels_[channel_id].occupied) {
-            return {false, "channel_not_found", channel_id};
-        }
+    std::lock_guard stream_lock(stream_config_mutex_);
+    std::lock_guard lock(state_mutex_);
+    auto& target = channels_[channel_id];
+    if (!target.occupied) return {false, "channel_not_found", channel_id};
+    const bool system = channel_id == 0;
+    const bool loopback = target.info.source_type == "process_loopback";
+    const auto& device = target.info.device_id;
+    if (target.info.source_type == "hardware_input") return {false, "invalid_route_target", channel_id};
+    if (!system && !loopback && device.empty()) return {false, "channel_device_unavailable", channel_id};
 
-        // Remove from any other channel first (app leaves System / previous channel)
-        for (auto& ch : channels_) {
-            if (!ch.occupied) continue;
-            auto& apps = ch.info.bound_apps;
-            apps.erase(
-                std::remove_if(apps.begin(), apps.end(), [&](const std::string& a) {
-                    return _stricmp(a.c_str(), process_name.c_str()) == 0;
-                }),
-                apps.end());
+    const auto matches = [&](const std::string& name) {
+        return _stricmp(name.c_str(), process_name.c_str()) == 0;
+    };
+    const auto previous = routing_rules_.find_rule(process_name);
+    if (loopback) {
+        if (!target.info.bound_apps.empty() && !matches(target.info.bound_apps.front())) {
+            return {false, "loopback_channel_in_use", channel_id};
         }
-
-        target_device_id = channels_[channel_id].info.device_id;
-        if (channel_id == 0 || channels_[channel_id].info.is_system) {
-            // Returning to Master/System unroutes the app from dedicated virtual channels
-            (void)routing_rules_.delete_rule(process_name);
-        } else {
-            channels_[channel_id].info.bound_apps.push_back(process_name);
-            (void)routing_rules_.set_rule(
-                audio::RoutingRule{process_name, channel_id, target_device_id, false});
+        const auto sessions = list_sessions();
+        const auto it = std::find_if(sessions.begin(), sessions.end(), [&](const auto& s) {
+            return !s.is_capture && matches(s.process_name);
+        });
+        if (it == sessions.end()) return {false, "render_session_not_found", channel_id};
+        if (!start_loopback_locked(channel_id, it->pid)) return {false, "loopback_start_failed", channel_id};
+        // A process already routed into a virtual mixer input would be heard
+        // twice. Release its prior render preference when moving to loopback.
+        if (previous && !previous->loopback_capture && !route_process_instances_to_device(process_name, {})) {
+            target.stream_active.store(false);
+            target.loopback_capture.stop();
+            return {false, "app_route_failed", channel_id};
         }
+    } else if (!(system && previous && previous->loopback_capture) &&
+               !route_process_instances_to_device(process_name, device)) {
+        return {false, "app_route_failed", channel_id};
     }
 
-    // Immediately route all running render instances of process_name to this channel's virtual device
-    if (!target_device_id.empty() || channel_id == 0) {
-        route_process_instances_to_device(process_name, target_device_id);
+    const bool saved = system ? (!previous || routing_rules_.delete_rule(process_name))
+                              : routing_rules_.set_rule({process_name, channel_id, device, loopback});
+    if (!saved) {
+        if (loopback) {
+            target.stream_active.store(false);
+            target.loopback_capture.stop();
+        }
+        if (!loopback || (previous && !previous->loopback_capture)) {
+            (void)route_process_instances_to_device(process_name, previous ? previous->target_device_id : "");
+        }
+        return {false, "routing_rule_save_failed", channel_id};
     }
+    for (auto& ch : channels_) {
+        if (!ch.occupied) continue;
+        if (std::erase_if(ch.info.bound_apps, matches) && &ch != &target &&
+            ch.info.source_type == "process_loopback") {
+            ch.stream_active.store(false);
+            ch.loopback_capture.stop();
+        }
+    }
+    if (!system) target.info.bound_apps.push_back(process_name);
+    mark_state_dirty();
     return {true, {}, channel_id};
 }
 
 V2CommandResult AudioEngine::unbind_app_from_channel(const std::string& process_name,
                                                      uint32_t channel_id) {
-    if (process_name.empty() || channel_id >= dsp::kDynamicMaxChannels) {
-        return {false, "invalid_params", channel_id};
-    }
-    std::string system_dev_id;
     {
         std::lock_guard lock(state_mutex_);
-        if (!channels_[channel_id].occupied) {
+        if (channel_id >= channels_.size() || !channels_[channel_id].occupied) {
             return {false, "channel_not_found", channel_id};
         }
-        auto& apps = channels_[channel_id].info.bound_apps;
-        apps.erase(
-            std::remove_if(apps.begin(), apps.end(), [&](const std::string& a) {
-                return _stricmp(a.c_str(), process_name.c_str()) == 0;
-            }),
-            apps.end());
-        system_dev_id = channels_[0].info.device_id;
-        (void)routing_rules_.delete_rule(process_name);
+        const auto& apps = channels_[channel_id].info.bound_apps;
+        if (std::none_of(apps.begin(), apps.end(), [&](const auto& app) {
+                return _stricmp(process_name.c_str(), app.c_str()) == 0;
+            })) return {false, "app_not_bound", channel_id};
     }
-
-    // Return running app back to AtrisWave System / Windows default
-    route_process_instances_to_device(process_name, system_dev_id);
-    return {true, {}, channel_id};
+    auto result = bind_app_to_channel(process_name, 0);
+    result.channel_id = channel_id;
+    return result;
 }
 
 void AudioEngine::setup_vad_bridge_if_installed() {
-    if (!vad_client_.open()) {
-        return;
+    if (headless_mode_ || !vad_client_.open()) return;
+    // The control device alone is insufficient. Only publish endpoints that
+    // Windows actually exposes in the expected direction.
+    std::array<std::string, 5> core;
+    for (uint32_t i = 0; i < core.size(); ++i) {
+        core[i] = find_vad_mmdevice_id(i);
+        if (core[i].empty()) {
+            vad_client_.close();
+            return;
+        }
     }
-
-    const std::string sys_id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::System));
-    const std::string mic_out_id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::MicOut));
-    const std::string stream_mix_id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::StreamMix));
-    const std::string game_id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::Game));
-    const std::string chat_id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::Chat));
-
-    std::lock_guard lock(state_mutex_);
-    // Slot 0 (System) captures directly from AtrisWaveVAD Endpoint 0 -> mixes to A1 & B2
-    channels_[0].vad_endpoint_id.store(static_cast<int32_t>(AtrisWaveVadEndpointId::System), std::memory_order_release);
-    channels_[0].stream_active.store(true, std::memory_order_release);
-    channels_[0].info.device_id = sys_id;
-    channels_[0].info.send_a1 = true;
-    channels_[0].send_a1_rt.store(true, std::memory_order_release);
-    channels_[0].info.send_b2 = true;
-    dynamic_mixer_.set_channel_send(0, 0, true, 1.0f);
-    dynamic_mixer_.set_channel_send(0, 3, true, 1.0f);
-
-    // Slot 2 (Game) -> AtrisWaveVAD Endpoint 3 ("AtrisWave Game")
-    if (channels_[2].occupied) {
-        channels_[2].vad_endpoint_id.store(static_cast<int32_t>(AtrisWaveVadEndpointId::Game), std::memory_order_release);
-        channels_[2].stream_active.store(true, std::memory_order_release);
-        channels_[2].info.device_id = game_id;
+    const auto bind_native_input = [&](size_t channel, AtrisWaveVadEndpointId slot) {
+        std::lock_guard lock(state_mutex_);
+        auto& ch = channels_[channel];
+        if (!ch.occupied) return;
+        ch.info.device_id = core[static_cast<size_t>(slot)];
+        ch.vad_endpoint_id.store(static_cast<int32_t>(slot), std::memory_order_release);
+        ch.stream_active.store(true, std::memory_order_release);
+    };
+    bind_native_input(0, AtrisWaveVadEndpointId::System);
+    bind_native_input(2, AtrisWaveVadEndpointId::Game);
+    bind_native_input(3, AtrisWaveVadEndpointId::Chat);
+    for (uint32_t endpoint = 1; endpoint <= 2; ++endpoint) {
+        (void)bind_output_bus(endpoint == 1 ? "B1" : "B2", core[endpoint], 1.f, false);
     }
-
-    // Slot 3 (Chat) -> AtrisWaveVAD Endpoint 4 ("AtrisWave Chat")
-    if (channels_[3].occupied) {
-        channels_[3].vad_endpoint_id.store(static_cast<int32_t>(AtrisWaveVadEndpointId::Chat), std::memory_order_release);
-        channels_[3].stream_active.store(true, std::memory_order_release);
-        channels_[3].info.device_id = chat_id;
-    }
-
-    // B1 (Mic Out) -> AtrisWaveVAD Endpoint 1 ("AtrisWave Mic")
-    buses_[2].info.device_id = mic_out_id;
-    buses_[2].info.device_name = "AtrisWave Mic";
-    buses_[2].info.is_virtual = true;
-    buses_[2].info.active = true;
-    vad_b1_active_.store(true, std::memory_order_release);
-
-    // B2 (Stream Mix) -> AtrisWaveVAD Endpoint 2 ("AtrisWave Stream Mix")
-    buses_[3].info.device_id = stream_mix_id;
-    buses_[3].info.device_name = "AtrisWave Stream Mix";
-    buses_[3].info.is_virtual = true;
-    buses_[3].info.active = true;
-    vad_b2_active_.store(true, std::memory_order_release);
 }
 
 int32_t AudioEngine::allocate_vad_render_slot_locked(const std::string& channel_name) const {
     auto is_slot_used = [&](int32_t slot) {
+        if (slot < 5) return true; // System, Mic, Mix, Game and Chat are reserved.
         for (const auto& ch : channels_) {
             if (ch.occupied && ch.vad_endpoint_id.load(std::memory_order_relaxed) == slot) {
                 return true;
@@ -1575,13 +1717,6 @@ int32_t AudioEngine::allocate_vad_render_slot_locked(const std::string& channel_
         return (!is_slot_used(slot)) ? slot : -1;
     };
 
-    if (lower.find("game") != std::string::npos || lower.find("oyun") != std::string::npos) {
-        if (const int32_t s = try_preferred(static_cast<int32_t>(AtrisWaveVadEndpointId::Game)); s >= 0) return s;
-    }
-    if (lower.find("chat") != std::string::npos || lower.find("discord") != std::string::npos ||
-        lower.find("sohbet") != std::string::npos) {
-        if (const int32_t s = try_preferred(static_cast<int32_t>(AtrisWaveVadEndpointId::Chat)); s >= 0) return s;
-    }
     if (lower.find("media") != std::string::npos || lower.find("medya") != std::string::npos ||
         lower.find("music") != std::string::npos || lower.find("spotify") != std::string::npos) {
         if (const int32_t s = try_preferred(static_cast<int32_t>(AtrisWaveVadEndpointId::Media)); s >= 0) return s;
@@ -1590,7 +1725,7 @@ int32_t AudioEngine::allocate_vad_render_slot_locked(const std::string& channel_
         if (const int32_t s = try_preferred(static_cast<int32_t>(AtrisWaveVadEndpointId::Aux)); s >= 0) return s;
     }
 
-    for (int32_t slot = 3; slot < static_cast<int32_t>(ATRISWAVE_VAD_ENDPOINT_COUNT); ++slot) {
+    for (int32_t slot = 5; slot < static_cast<int32_t>(ATRISWAVE_VAD_ENDPOINT_COUNT); ++slot) {
         if (!is_slot_used(slot)) {
             return slot;
         }
@@ -1642,21 +1777,26 @@ std::string AudioEngine::find_vad_mmdevice_id(uint32_t endpoint_id) {
     return {};
 }
 
-void AudioEngine::route_process_instances_to_device(const std::string& process_name,
+bool AudioEngine::route_process_instances_to_device(const std::string& process_name,
                                                     const std::string& target_device_id) {
-    if (process_name.empty()) {
-        return;
-    }
-    const auto sessions = audio::AppRouter::list_sessions();
+    if (process_name.empty()) return false;
+    if (headless_mode_) return target_device_id.empty() || target_device_id.starts_with("mock:");
+    const auto sessions = audio::AppRouter::list_sessions(false);
+    bool matched = false;
     for (const auto& s : sessions) {
         if (!s.is_capture && _stricmp(s.process_name.c_str(), process_name.c_str()) == 0) {
-            (void)audio::AppRouter::route_app_to_device(s.pid, target_device_id);
+            if (!audio::AppRouter::route_app_to_device(s.pid, target_device_id).ok) return false;
+            matched = true;
         }
     }
+    // A closed app has no PID whose Windows preference can be reset. Report
+    // failure rather than claiming its route changed.
+    return matched;
 }
 
 V2CommandResult AudioEngine::set_chatmix(float balance) {
     const float clamped = std::clamp(balance, -1.0f, 1.0f);
+    mark_state_dirty();
     chatmix_balance_.store(clamped, std::memory_order_release);
 
     // -1.0 = full Game / muted Chat, 0.0 = 100%/100%, +1.0 = muted Game / full Chat
@@ -1679,19 +1819,23 @@ V2CommandResult AudioEngine::set_chatmix(float balance) {
 }
 
 V2CommandResult AudioEngine::set_system_default_virtual(bool enabled) {
+    if (headless_mode_) return {false, "headless", 0};
     if (!enabled) {
-        (void)failsafe_.restore_if_needed();
-        (void)failsafe_.disarm();
+        if (!failsafe_.restore_if_needed()) return {false, "restore_defaults_failed", 0};
         return {true, {}, 0};
     }
+    if (!vad_client_.is_open() || !buses_[0].stream_active.load() || !watchdog_process_ ||
+        WaitForSingleObject(static_cast<HANDLE>(watchdog_process_), 0) != WAIT_TIMEOUT)
+        return {false, "virtual_output_not_ready", 0};
 
     const std::string sys_id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::System));
     if (sys_id.empty()) {
         return {false, "atriswave_system_endpoint_not_found", 0};
     }
 
-    (void)failsafe_.arm_current_system_defaults();
+    if (!failsafe_.arm_current_system_defaults(sys_id)) return {false, "snapshot_failed", 0};
     if (!audio::FailsafeWatchdog::set_system_default_endpoint(sys_id)) {
+        (void)failsafe_.restore_if_needed();
         return {false, "set_default_endpoint_failed", 0};
     }
     return {true, {}, 0};
@@ -1704,94 +1848,84 @@ void AudioEngine::mark_state_dirty() noexcept {
 }
 
 void AudioEngine::auto_setup_missing_defaults(bool fill_a1, bool fill_mic, bool fill_b1) {
-    if (!fill_a1 && !fill_mic && !fill_b1) {
+    if (headless_mode_ || (!fill_a1 && !fill_mic && !fill_b1)) {
         return;
     }
     const auto devices = audio::WasapiDeviceEnumerator::enumerate_devices(false);
-    auto is_atriswave_dev = [](const std::string& name) {
-        std::string lower(name);
-        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        return lower.find("atriswave") != std::string::npos;
-    };
-
-    auto pick_endpoint = [&](bool want_capture) -> std::string {
-        // Tier 1: Windows default physical endpoint
-        for (const auto& d : devices) {
-            if (d.is_capture == want_capture && d.is_default && !d.is_virtual && !is_atriswave_dev(d.name)) {
-                return d.id;
-            }
-        }
-        // Tier 2: First non-AtrisWave physical endpoint
-        for (const auto& d : devices) {
-            if (d.is_capture == want_capture && !d.is_virtual && !is_atriswave_dev(d.name)) {
-                return d.id;
-            }
-        }
-        // Tier 3: Windows default non-AtrisWave virtual endpoint (e.g. SteelSeries Sonar)
-        for (const auto& d : devices) {
-            if (d.is_capture == want_capture && d.is_default && d.is_virtual && !is_atriswave_dev(d.name)) {
-                return d.id;
-            }
-        }
-        return {};
-    };
-
     if (fill_a1) {
-        const std::string default_render = pick_endpoint(false);
+        const std::string default_render = audio::WasapiDeviceEnumerator::setup_endpoint(devices, false);
         if (!default_render.empty()) {
             (void)bind_output_bus("A1", default_render, 1.0f, false);
         }
     }
     if (fill_mic) {
-        const std::string default_capture = pick_endpoint(true);
+        const std::string default_capture = audio::WasapiDeviceEnumerator::setup_endpoint(devices, true);
         if (!default_capture.empty()) {
             (void)bind_channel_source(1, "hardware_input", default_capture);
         }
     }
-    if (fill_b1) {
-        for (const auto& d : devices) {
-            if (!d.is_capture && d.is_virtual && is_atriswave_dev(d.name)) {
-                (void)bind_output_bus("B1", d.id, 1.0f, false);
-                break;
-            }
-        }
+    if (fill_b1 && vad_client_.is_open()) {
+        const auto id = find_vad_mmdevice_id(static_cast<uint32_t>(AtrisWaveVadEndpointId::MicOut));
+        if (!id.empty()) (void)bind_output_bus("B1", id, 1.f, false);
     }
 }
 
 V2CommandResult AudioEngine::auto_setup_defaults() {
+    if (headless_mode_) return {false, "headless", 0};
     auto_setup_missing_defaults(true, true, true);
+    if (!buses_[0].stream_active.load()) return {false, "output_unavailable", 0};
+    if (!channels_[1].stream_active.load()) return {false, "microphone_unavailable", 1};
     return {true, {}, 0};
 }
 
 void AudioEngine::check_invalidated_streams() {
-    std::vector<std::pair<uint32_t, std::pair<std::string, std::string>>> rebind_channels;
-    std::vector<std::tuple<std::string, std::string, float, bool>> rebind_buses;
-
-    {
-        std::lock_guard lock(state_mutex_);
-        for (uint32_t c = 0; c < dsp::kDynamicMaxChannels; ++c) {
-            const auto& ch = channels_[c];
-            if (ch.occupied && ch.stream_active.load(std::memory_order_acquire) &&
-                ch.capture_stream.is_device_invalidated() && !ch.info.device_id.empty()) {
-                rebind_channels.emplace_back(c, std::make_pair(ch.info.source_type, ch.info.device_id));
+    if (headless_mode_) return;
+    // Serialize discovery and repair with user edits. A failed attempt leaves
+    // desired_* intact for subsequent polls, even after stream_active drops.
+    std::unique_lock stream_lock(stream_config_mutex_, std::try_to_lock);
+    if (!stream_lock.owns_lock()) return;
+    std::optional<std::vector<audio::AudioSessionInfo>> sessions;
+    for (uint32_t c = 0; c < channels_.size(); ++c) {
+        std::string type;
+        std::string id;
+        {
+            std::lock_guard lock(state_mutex_);
+            auto& ch = channels_[c];
+            if (!ch.occupied || ch.vad_endpoint_id.load() >= 0) continue;
+            if (ch.info.source_type == "process_loopback" && !ch.info.bound_apps.empty()) {
+                if (!sessions) sessions = list_sessions();
+                const auto it = std::find_if(sessions->begin(), sessions->end(), [&](const auto& s) {
+                    return !s.is_capture && _stricmp(s.process_name.c_str(), ch.info.bound_apps.front().c_str()) == 0;
+                });
+                if (it == sessions->end() && ch.stream_active.exchange(false)) {
+                    ch.loopback_capture.stop();
+                }
+                if (it != sessions->end() && (!ch.loopback_capture.is_running() ||
+                        ch.loopback_capture.target_pid() != it->pid)) {
+                    (void)start_loopback_locked(c, it->pid);
+                }
+                continue;
             }
+            if (ch.desired_input_id.empty() || ch.capture_stream->is_running()) continue;
+            type = ch.info.source_type;
+            id = ch.desired_input_id;
         }
-        for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
+        (void)bind_input_locked(c, type, id);
+    }
+    for (size_t b = 0; b < buses_.size(); ++b) {
+        std::string id;
+        float volume;
+        bool muted;
+        {
+            std::lock_guard lock(state_mutex_);
             const auto& bus = buses_[b];
-            if (bus.stream_active.load(std::memory_order_acquire) &&
-                bus.render_stream.is_device_invalidated() && !bus.info.device_id.empty()) {
-                rebind_buses.emplace_back(bus.info.bus_id, bus.info.device_id, bus.info.volume, bus.info.muted);
-            }
+            if (bus.desired_output_id.empty() || bus.render_stream->is_running() ||
+                (b == 2 && vad_b1_active_.load()) || (b == 3 && vad_b2_active_.load())) continue;
+            id = bus.desired_output_id;
+            volume = bus.info.volume;
+            muted = bus.info.muted;
         }
-    }
-
-    for (const auto& item : rebind_channels) {
-        (void)bind_channel_source(item.first, item.second.first, item.second.second);
-    }
-    for (const auto& b : rebind_buses) {
-        (void)bind_output_bus(std::get<0>(b), std::get<1>(b), std::get<2>(b), std::get<3>(b));
+        (void)bind_output_locked(b, id, volume, muted);
     }
 }
 
@@ -1810,25 +1944,6 @@ std::optional<std::filesystem::path> engine_state_file_path() {
     return p;
 }
 
-std::optional<std::string> state_find_string(std::string_view json, std::string_view key) {
-    const std::string needle = "\"" + std::string(key) + "\"";
-    const size_t kp = json.find(needle);
-    if (kp == std::string_view::npos) return std::nullopt;
-    size_t pos = json.find(':', kp + needle.size());
-    if (pos == std::string_view::npos) return std::nullopt;
-    ++pos;
-    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
-    if (pos >= json.size() || json[pos] != '"') return std::nullopt;
-    ++pos;
-    std::string out;
-    while (pos < json.size() && json[pos] != '"') {
-        if (json[pos] == '\\' && (pos + 1) < json.size()) ++pos;
-        out.push_back(json[pos]);
-        ++pos;
-    }
-    return (pos < json.size()) ? std::optional<std::string>(out) : std::nullopt;
-}
-
 } // namespace
 
 void AudioEngine::save_persistent_state() const {
@@ -1842,19 +1957,34 @@ void AudioEngine::save_persistent_state() const {
         return;
     }
 
-    std::array<OutputBusInfo, dsp::kDynamicMaxBuses> bus_copy{};
-    std::string mic_dev_id;
+    audio::MixerState state;
     {
         std::lock_guard lock(state_mutex_);
-        for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
-            bus_copy[b] = buses_[b].info;
+        for (size_t b = 0; b < buses_.size(); ++b) {
+            state.buses[b] = buses_[b].info;
+            if (state.buses[b].device_id.empty()) state.buses[b].device_id = buses_[b].desired_output_id;
         }
-        mic_dev_id = channels_[1].info.device_id;
+        for (const auto& ch : channels_) {
+            if (!ch.occupied) continue;
+            auto& saved = state.channels.emplace_back();
+            saved.vad_slot = ch.vad_endpoint_id.load();
+            saved.info = ch.info;
+            saved.info.dsp_config = ch.dsp_config;
+            saved.gains = ch.send_gains;
+            if (saved.info.device_id.empty()) saved.info.device_id = ch.desired_input_id;
+            if (ch.info.channel_id == 1) state.microphone = saved.info.device_id;
+        }
+        state.balance = chatmix_balance_.load();
     }
-    MicDspConfig mic_cfg{};
     {
         std::lock_guard lock(config_mutex_);
-        mic_cfg = current_mic_cfg_;
+        state.mic_json = serialize_mic_cfg_json(current_mic_cfg_);
+    }
+    std::string encoded;
+    try {
+        encoded = audio::encode_state(state);
+    } catch (...) {
+        return; // Preserve the previous atomic snapshot on serialization failure.
     }
 
     std::filesystem::path tmp = *path_opt;
@@ -1864,14 +1994,7 @@ void AudioEngine::save_persistent_state() const {
         if (!out.is_open()) {
             return;
         }
-        out << "{\"mic_device_id\":\"" << audio::json_escape(mic_dev_id) << "\"";
-        for (size_t b = 0; b < dsp::kDynamicMaxBuses; ++b) {
-            const std::string& id = bus_copy[b].bus_id;
-            out << ",\"" << id << "_device_id\":\"" << audio::json_escape(bus_copy[b].device_id) << "\""
-                << ",\"" << id << "_volume\":" << bus_copy[b].volume
-                << ",\"" << id << "_muted\":" << (bus_copy[b].muted ? "true" : "false");
-        }
-        out << ",\"mic_dsp\":" << serialize_mic_cfg_json(mic_cfg) << "}\n";
+        out << encoded;
         out.flush();
         if (!out.good()) {
             return;
@@ -1910,46 +2033,55 @@ bool AudioEngine::load_persistent_state() {
         return false;
     }
 
-    const size_t dsp_pos = json.find("\"mic_dsp\"");
-    if (dsp_pos != std::string::npos) {
-        const MicDspConfig cfg = parse_mic_cfg_json(std::string_view(json).substr(dsp_pos));
-        {
-            std::lock_guard lock(config_mutex_);
-            current_mic_cfg_ = cfg;
+    const auto saved = audio::decode_state(json);
+    if (!saved) return false;
+    (void)set_mic_dsp(parse_mic_cfg_json(saved->mic_json));
+
+    // Restore topology before the master thread starts. Keep the original IDs even
+    // when the user has deleted an intermediate channel.
+    for (const auto& entry : saved->channels) {
+        const auto& c = entry.info;
+        const auto id = c.channel_id;
+        if (id >= 4) {
+            if (!create_channel_at(c.name, c.source_type, c.color, id, entry.vad_slot).ok) continue;
+        } else if (id >= 2 && c.name != channels_[id].info.name) {
+            (void)rename_channel(id, c.name);
         }
-        mic_pipeline_.set_params(to_dsp_params(cfg));
+        if (id != 1 && !c.device_id.empty() && channels_[id].vad_endpoint_id.load() < 0 &&
+            (c.source_type == "hardware_input" || c.source_type == "app_group"))
+            (void)bind_channel_source(id, c.source_type, c.device_id);
+        (void)set_channel_dsp(c.dsp_config);
+        const bool sends[]{c.send_a1, c.send_a2, c.send_b1, c.send_b2};
+        for (size_t b = 0; b < buses_.size(); ++b)
+            (void)set_channel_send(id, buses_[b].info.bus_id, sends[b], entry.gains[b]);
     }
-
-    bool bound_any = false;
-    if (const auto mic_id = state_find_string(json, "mic_device_id"); mic_id.has_value() && !mic_id->empty()) {
-        if (bind_channel_source(1, "hardware_input", *mic_id).ok) {
-            bound_any = true;
+    for (const auto& rule : routing_rules_.list_rules()) {
+        if (rule.channel_id == 0 || rule.channel_id >= channels_.size()) continue;
+        auto& ch = channels_[rule.channel_id];
+        if (!ch.occupied || ch.info.source_type == "hardware_input") continue;
+        if (rule.loopback_capture != (ch.info.source_type == "process_loopback")) continue;
+        if (!rule.loopback_capture && (rule.target_device_id.empty() ||
+            ch.info.device_id != rule.target_device_id)) continue;
+        ch.info.bound_apps.push_back(rule.process_name);
+    }
+    (void)set_chatmix(saved->balance);
+    if (!saved->microphone.empty())
+        (void)bind_channel_source(1, "hardware_input", saved->microphone);
+    for (size_t b = 0; b < buses_.size(); ++b) {
+        const auto& bus = saved->buses[b];
+        if (b >= 2 && !bus.device_id.empty() && bus.device_id != buses_[b].info.device_id)
+            (void)bind_output_bus(bus.bus_id, "", bus.volume, bus.muted);
+        // A legacy empty B bus was never an explicit request to disconnect VAD.
+        if (b >= 2 && bus.device_id.empty() && saved->legacy) {
+            (void)set_output_bus_mix(bus.bus_id, bus.volume, bus.muted);
+        } else if (!bind_output_bus(bus.bus_id, bus.device_id, bus.volume, bus.muted).ok) {
+            (void)set_output_bus_mix(bus.bus_id, bus.volume, bus.muted);
         }
     }
-
-    const char* bus_ids[4] = {"A1", "A2", "B1", "B2"};
-    for (const char* bid : bus_ids) {
-        const std::string id(bid);
-        const std::string dev_id = state_find_string(json, id + "_device_id").value_or("");
-        const float vol = static_cast<float>(find_number(json, id + "_volume").value_or(1.0));
-        const bool muted = find_bool(json, id + "_muted").value_or(false);
-        if (!dev_id.empty()) {
-            if (bind_output_bus(id, dev_id, vol, muted).ok) {
-                bound_any = true;
-            }
-        } else {
-            (void)set_output_bus_mix(id, vol, muted);
-        }
-    }
-
-    const bool a1_active = buses_[0].stream_active.load(std::memory_order_acquire);
-    const bool mic_active = channels_[1].stream_active.load(std::memory_order_acquire);
-    const bool b1_active = buses_[2].stream_active.load(std::memory_order_acquire);
-    if (!a1_active || !mic_active) {
-        auto_setup_missing_defaults(!a1_active, !mic_active, !b1_active);
-    }
-
-    return bound_any || a1_active || mic_active;
+    // Never silently substitute a different microphone for an unplugged one.
+    if (saved->legacy) auto_setup_missing_defaults(saved->buses[0].device_id.empty(),
+                                                      saved->microphone.empty(), false);
+    return true;
 }
 
 SoundboardPlayResult AudioEngine::play_soundboard(const std::string& path,

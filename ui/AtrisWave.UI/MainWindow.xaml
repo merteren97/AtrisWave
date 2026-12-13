@@ -135,7 +135,22 @@
                         </Button.Template>
                     </Button>
 
-                    <ToggleButton IsChecked="{Binding PrimaryMicChannel.Muted, Mode=TwoWay}"
+                    <TextBlock Foreground="#FDBA74" Margin="0,0,10,0" FontSize="12" VerticalAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Text" Value="{DynamicResource Mix_Unconfirmed}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMicConfirmed}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsMicPending}" Value="True">
+                                        <Setter Property="Text" Value="{DynamicResource Mix_Pending}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <ToggleButton IsChecked="{Binding PrimaryMicChannel.Muted, Mode=TwoWay}" IsEnabled="{Binding IsEngineConnected}"
                                   WindowChrome.IsHitTestVisibleInChrome="True"
                                   Height="30"
                                   Margin="0,0,10,0"
@@ -305,7 +320,15 @@
             </Border>
 
             <!-- Active Modular View -->
-            <Grid Grid.Column="2">
+            <DockPanel Grid.Column="2">
+                <Border DockPanel.Dock="Top" Background="#40211F" Padding="12,8" CornerRadius="8" Margin="0,0,0,8"
+                        Visibility="{Binding HasLastError, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Content="{DynamicResource Io_RefreshDevices}" Command="{Binding SyncAllFromEngineCommand}" Style="{StaticResource StudioSecondaryButtonStyle}" />
+                        <TextBlock Foreground="#FCA5A5" Text="{Binding LastErrorMessage}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    </DockPanel>
+                </Border>
+                <Grid>
                 <views:MixerView>
                     <views:MixerView.Style>
                         <Style TargetType="views:MixerView">
@@ -370,7 +393,8 @@
                         </Style>
                     </views:SettingsView.Style>
                 </views:SettingsView>
-            </Grid>
+                </Grid>
+            </DockPanel>
         </Grid>
     </Grid>
 </Window>

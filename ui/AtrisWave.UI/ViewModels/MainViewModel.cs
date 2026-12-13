@@ -40,7 +40,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly HashSet<uint> _pendingChannelFullDspIds = [];
     private readonly HashSet<string> _pendingBusMixIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _pendingChatMix;
+    private long _editGeneration;
+    private long _micGeneration;
+    private readonly Dictionary<uint, Task<bool>> _muteRequests = [];
+    [ObservableProperty] private bool _isConsoleLayout;
+    [ObservableProperty] private bool _isMicConfirmed;
+    [ObservableProperty] private bool _isMicPending;
+    [ObservableProperty] private bool _isMatrixOpen = true;
     private bool _isPollingSessions;
+    private DateTime _nextDeviceCheck;
 
     private DynamicChannelModel? _cachedPrimaryMic;
     private DynamicChannelModel? _cachedSystemChannel;
@@ -63,7 +71,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<DynamicChannelModel> DynamicChannels { get; } =
     [
         new() { ChannelId = 0, Name = "System", SourceType = "app_group", Color = "#6366F1", IsSystem = true, SendA1 = true, SendB2 = true },
-        new() { ChannelId = 1, Name = "Microphone", SourceType = "hardware_input", Color = "#F59E0B", IsSystem = false, SendA1 = false, SendB1 = true, SendB2 = true },
+        new() { ChannelId = 1, Muted = true, Name = "Microphone", SourceType = "hardware_input", Color = "#F59E0B", IsSystem = false, SendA1 = false, SendB1 = true, SendB2 = true },
         new() { ChannelId = 2, Name = "Game", SourceType = "app_group", Color = "#10B981", IsSystem = false, SendA1 = true, SendB2 = true },
         new() { ChannelId = 3, Name = "Chat", SourceType = "app_group", Color = "#38BDF8", IsSystem = false, SendA1 = true, SendB2 = true },
     ];
@@ -144,9 +152,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _autoStartEngineOnLogon;
     [ObservableProperty] private bool _autoStartAppOnLogon;
     [ObservableProperty] private bool _startMinimizedToTray;
-    [ObservableProperty] private bool _keepEngineRunningOnExit = true;
+    [ObservableProperty] private bool _minimizeToTrayOnClose;
+    [ObservableProperty] private bool _keepEngineRunningOnExit;
 
     [ObservableProperty] private bool _isStreamerMode;
+    public bool ShowStreamerBusPanel => IsStreamerMode && !IsChannelDrawerOpen;
     [ObservableProperty] private bool _isMicProMode;
     [ObservableProperty] private float _micLiveLevelNormalized;
     [ObservableProperty] private string _newChannelAppProcess = string.Empty;
@@ -185,6 +195,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IsStreamerMode = _appSettings.IsStreamerMode;
             GlobalHotkeysEnabled = _appSettings.GlobalHotkeysEnabled;
             StartMinimizedToTray = _appSettings.StartMinimizedToTray;
+            MinimizeToTrayOnClose = _appSettings.MinimizeToTrayOnClose;
             KeepEngineRunningOnExit = _appSettings.KeepEngineRunningOnExit;
             AutoStartEngineOnLogon = _startupService.IsEngineAutoStartEnabled();
             AutoStartAppOnLogon = _startupService.IsAppAutoStartEnabled();
@@ -256,7 +267,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            await _pipeClient.SetMicDspAsync(MicDsp);
+            CheckResponse(await _pipeClient.SetMicDspAsync(MicDsp));
         }
         catch (Exception ex)
         {
@@ -285,7 +296,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (sendChatMix)
             {
-                await _pipeClient.SetChatMixAsync(ChatMixBalance);
+                CheckResponse(await _pipeClient.SetChatMixAsync(ChatMixBalance));
             }
 
             foreach (uint cid in mixIds)
@@ -293,7 +304,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 DynamicChannelModel? ch = DynamicChannels.FirstOrDefault(c => c.ChannelId == cid);
                 if (ch is not null)
                 {
-                    await _pipeClient.SetChannelDspAsync(ch.ChannelId, ch.Volume, ch.Muted, ch.Solo, ch.Pan);
+                    CheckResponse(await _pipeClient.SetChannelDspAsync(ch.ChannelId, ch.Volume, ch.Muted, ch.Solo, ch.Pan));
                 }
             }
 
@@ -302,7 +313,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 DynamicChannelModel? ch = DynamicChannels.FirstOrDefault(c => c.ChannelId == cid);
                 if (ch is not null)
                 {
-                    await _pipeClient.SetChannelFullDspAsync(ch);
+                    CheckResponse(await _pipeClient.SetChannelFullDspAsync(ch));
                 }
             }
 
@@ -311,7 +322,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 OutputBusModel? bus = OutputBuses.FirstOrDefault(b => string.Equals(b.BusId, busId, StringComparison.OrdinalIgnoreCase));
                 if (bus is not null)
                 {
-                    await _pipeClient.SetOutputBusMixAsync(bus.BusId, bus.Volume, bus.Muted);
+                    CheckResponse(await _pipeClient.SetOutputBusMixAsync(bus.BusId, bus.Volume, bus.Muted));
                 }
             }
         }
@@ -372,16 +383,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void RebuildAppRoutingTrays()
     {
         var boundApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var activeRenderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (AudioSessionInfo s in AudioSessions)
+        foreach (var session in AudioSessions)
         {
-            if (!s.IsCapture && !string.IsNullOrWhiteSpace(s.AppName))
-            {
-                activeRenderNames.Add(s.AppName);
-            }
+            session.LoopbackCapture = !session.IsCapture && RoutingChannels.Any(c => c.EchoLockedA1A2 &&
+                c.BoundApps.Contains(session.AppName, StringComparer.OrdinalIgnoreCase));
+            var devices = session.IsCapture ? InputDevices : OutputDevices;
+            session.CurrentDeviceName = devices.FirstOrDefault(d => d.Id == session.DeviceId)?.Name
+                ?? LocalizationService.Instance.GetString("Mix_NoSource");
         }
-
         foreach (DynamicChannelModel ch in RoutingChannels)
         {
             for (int i = ch.BoundAppChips.Count - 1; i >= 0; i--)
@@ -403,7 +413,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 boundApps.Add(proc);
                 RoutedAppChip? chip = ch.BoundAppChips.FirstOrDefault(
                     x => string.Equals(x.ProcessName, proc, StringComparison.OrdinalIgnoreCase));
-                bool isLive = activeRenderNames.Contains(proc);
+                bool isLive = ch.SourceReady && AudioSessions.Any(s => !s.IsCapture && s.IsActive &&
+                    string.Equals(s.AppName, proc, StringComparison.OrdinalIgnoreCase) &&
+                    (ch.EchoLockedA1A2 || string.Equals(s.DeviceId, ch.DeviceId, StringComparison.OrdinalIgnoreCase)));
                 if (chip is null)
                 {
                     ch.BoundAppChips.Add(new RoutedAppChip
@@ -442,12 +454,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var incomingByApp = new Dictionary<string, AudioSessionInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (AudioSessionInfo s in incoming)
         {
-            incomingByApp[s.AppName] = s;
+            incomingByApp[$"{s.IsCapture}:{s.AppName}"] = s;
         }
 
         for (int i = target.Count - 1; i >= 0; i--)
         {
-            if (!incomingByApp.ContainsKey(target[i].AppName))
+            if (!incomingByApp.ContainsKey($"{target[i].IsCapture}:{target[i].AppName}"))
             {
                 target.RemoveAt(i);
             }
@@ -459,7 +471,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             int existingIdx = -1;
             for (int j = 0; j < target.Count; j++)
             {
-                if (string.Equals(target[j].AppName, src.AppName, StringComparison.OrdinalIgnoreCase))
+                if (target[j].IsCapture == src.IsCapture && string.Equals(target[j].AppName, src.AppName, StringComparison.OrdinalIgnoreCase))
                 {
                     existingIdx = j;
                     break;
@@ -528,13 +540,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             PipeResult<IReadOnlyList<AudioSessionInfo>> res = await _pipeClient.ListSessionsResultAsync();
             if (res.Ok && !_disposed)
             {
-                AudioSessions.Clear();
-                foreach (AudioSessionInfo session in res.Data)
-                {
-                    AudioSessions.Add(session);
-                }
+                ReconcileSessionCollection(AudioSessions, res.Data);
                 HasNoAudioSessions = AudioSessions.Count == 0;
                 RebuildAppRoutingTrays();
+                if (DateTime.UtcNow >= _nextDeviceCheck && !_mixDebounceTimer.IsEnabled && !IsMicPending)
+                {
+                    _nextDeviceCheck = DateTime.UtcNow.AddSeconds(4);
+                    await RefreshConnectionStateAsync();
+                }
             }
         }
         catch
@@ -545,6 +558,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             _isPollingSessions = false;
         }
+    }
+
+    private async Task RefreshConnectionStateAsync()
+    {
+        // Update only connectivity here. A poll must never overwrite an edit in progress.
+        long stamp = _editGeneration;
+        var channels = await _pipeClient.ListChannelsAsync();
+        var buses = await _pipeClient.ListOutputBusesAsync();
+        if (_disposed || _isSyncingFromEngine || stamp != _editGeneration || channels.Count == 0 || buses.Count == 0) return;
+        bool changed = false;
+        foreach (var source in channels)
+        {
+            var local = DynamicChannels.FirstOrDefault(c => c.ChannelId == source.ChannelId);
+            if (local is null) continue;
+            changed |= local.SourceReady != source.SourceReady || local.DeviceId != source.DeviceId;
+            local.SourceReady = source.SourceReady;
+        }
+        foreach (var bus in buses)
+        {
+            var local = OutputBuses.FirstOrDefault(b => b.BusId == bus.BusId);
+            if (local is null) continue;
+            changed |= local.Active != bus.Active || local.DeviceId != bus.DeviceId;
+            local.Active = bus.Active;
+        }
+        if (changed)
+        {
+            await RefreshDevicesAsync();
+            if (stamp == _editGeneration) await RefreshV2MixerStateAsync();
+        }
+        UpdateHealthCheck();
     }
 
     private void AttachBusHandlers()
@@ -568,12 +611,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnIsStreamerModeChanged(bool value)
     {
+        OnPropertyChanged(nameof(ShowStreamerBusPanel));
         if (!_suppressSettingsSave)
         {
             _appSettings.IsStreamerMode = value;
             _settingsService.Save(_appSettings);
         }
     }
+
+    partial void OnIsChannelDrawerOpenChanged(bool value)
+        => OnPropertyChanged(nameof(ShowStreamerBusPanel));
 
     partial void OnAutoStartEngineOnLogonChanged(bool value)
     {
@@ -657,6 +704,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    partial void OnMinimizeToTrayOnCloseChanged(bool value)
+    {
+        if (!_suppressSettingsSave)
+        {
+            _appSettings.MinimizeToTrayOnClose = value;
+            _settingsService.Save(_appSettings);
+        }
+    }
+
     partial void OnKeepEngineRunningOnExitChanged(bool value)
     {
         if (!_suppressSettingsSave)
@@ -699,12 +755,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         switch (e.PropertyName)
         {
             case nameof(DynamicChannelModel.Muted):
-                if (ch.IsHardwareInput)
-                {
-                    IsMicMuted = ch.Muted;
-                }
-                _pendingChannelMixIds.Add(ch.ChannelId);
-                RestartMixDebounce();
+                _editGeneration++;
+                _pendingChannelMixIds.Remove(ch.ChannelId);
+                _muteRequests[ch.ChannelId] = CommitMuteAsync(ch, ch.Muted);
                 break;
             case nameof(DynamicChannelModel.Volume):
             case nameof(DynamicChannelModel.Solo):
@@ -725,7 +778,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 _ = SafeFireAsync(() => _pipeClient.SetChannelSendAsync(ch.ChannelId, "B2", ch.SendB2));
                 break;
             case nameof(DynamicChannelModel.DeviceId):
-                _ = SafeFireAsync(() => _pipeClient.BindChannelSourceAsync(ch.ChannelId, ch.SourceType, ch.DeviceId));
+                if (ch.DeviceId is null) return;
+                _ = SafeFireAsync(() => _pipeClient.BindChannelSourceAsync(ch.ChannelId, ch.SourceType, ch.DeviceId), refresh: true);
                 UpdateHealthCheck();
                 UpdateActiveMicDisplayName();
                 break;
@@ -751,10 +805,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (e.PropertyName is nameof(OutputBusModel.DeviceId))
         {
-            _ = SafeFireAsync(() => _pipeClient.BindOutputBusAsync(bus.BusId, bus.DeviceId, bus.Volume, bus.Muted));
+            if (bus.DeviceId is null) return;
+            _ = SafeFireAsync(() => _pipeClient.BindOutputBusAsync(bus.BusId, bus.DeviceId, bus.Volume, bus.Muted), refresh: true);
             UpdateHealthCheck();
         }
-        else if (e.PropertyName is nameof(OutputBusModel.Volume) or nameof(OutputBusModel.Muted))
+        else if (e.PropertyName == nameof(OutputBusModel.Muted))
+        {
+            _pendingBusMixIds.Remove(bus.BusId);
+            _ = SafeFireAsync(() => _pipeClient.SetOutputBusMixAsync(bus.BusId, bus.Volume, bus.Muted));
+        }
+        else if (e.PropertyName == nameof(OutputBusModel.Volume))
         {
             _pendingBusMixIds.Add(bus.BusId);
             RestartMixDebounce();
@@ -763,28 +823,97 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void RestartMixDebounce()
     {
+        _editGeneration++;
         _mixDebounceTimer.Stop();
         _mixDebounceTimer.Start();
     }
 
-    private async Task SafeFireAsync(Func<Task<EnginePipeResponse>> action)
+    private bool CheckResponse(EnginePipeResponse response)
     {
+        if (!response.Ok) SetError(response.Error ?? LocalizationService.Instance.GetString("Mix_RequestFailed"));
+        return response.Ok;
+    }
+
+    private async Task<bool> CommitMuteAsync(DynamicChannelModel channel, bool muted)
+    {
+        bool mic = channel.ChannelId == 1;
+        if (mic)
+        {
+            IsMicPending = true;
+            IsMicConfirmed = false;
+        }
         try
         {
-            EnginePipeResponse resp = await action();
-            if (!resp.Ok && !string.IsNullOrWhiteSpace(resp.Error))
+            bool ok = CheckResponse(await _pipeClient.SetChannelDspAsync(channel.ChannelId,
+                channel.Volume, muted, channel.Solo, channel.Pan));
+            if (channel.Muted != muted) return false;
+            if (ok)
             {
-                SetError(resp.Error);
+                if (mic)
+                {
+                    IsMicMuted = muted;
+                    IsMicConfirmed = true;
+                }
+                return true;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) { SetError(ex.Message); }
+        finally
         {
-            SetError(ex.Message);
+            if (mic && channel.Muted == muted) IsMicPending = false;
         }
+        await RefreshV2MixerStateAsync();
+        return false;
+    }
+
+    private async Task<bool> RequestMuteAsync(uint id, bool? value)
+    {
+        var channel = DynamicChannels.FirstOrDefault(c => c.ChannelId == id);
+        if (channel is null || !IsEngineConnected) return false;
+        bool target = value ?? !channel.Muted;
+        if (target == channel.Muted) return await CommitMuteAsync(channel, target);
+        channel.Muted = target;
+        return _muteRequests.TryGetValue(id, out var pending) && await pending;
+    }
+
+    private async Task SafeFireAsync(Func<Task<EnginePipeResponse>> action, bool refresh = false)
+    {
+        _editGeneration++;
+        try
+        {
+            if (!CheckResponse(await action()) || refresh) await RefreshV2MixerStateAsync();
+        }
+        catch (Exception ex) { SetError(ex.Message); }
+    }
+
+    private async Task SyncMicAsync()
+    {
+        long revision = _micGeneration;
+        var snapshot = await _pipeClient.GetMicDspAsync();
+        if (_disposed || revision != _micGeneration) return;
+        _micDspDebounceTimer.Stop();
+        _suppressSync = true;
+        try { MicDsp.ApplySnapshot(snapshot); }
+        finally { _suppressSync = false; }
+    }
+
+    private async Task<bool> LoadAndSyncPresetAsync(string name)
+    {
+        _micDspDebounceTimer.Stop();
+        _micGeneration++;
+        try
+        {
+            if (!CheckResponse(await _pipeClient.LoadPresetAsync(name))) return false;
+            await SyncMicAsync();
+            return true;
+        }
+        catch (Exception ex) { SetError(ex.Message); return false; }
     }
 
     private void OnMicDspPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_suppressSync) return;
+        _micGeneration++;
         _micDspDebounceTimer.Stop();
         _micDspDebounceTimer.Start();
     }
@@ -827,6 +956,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (wasConnected != nowConnected)
             {
                 SetEngineProcessState(nowConnected);
+                if (!nowConnected) IsMicConfirmed = false;
+                UpdateHealthCheck();
             }
 
             EngineState = state;
@@ -883,6 +1014,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         else if (IsEngineConnected)
         {
             IsEngineConnected = false;
+            IsMicConfirmed = false;
+            UpdateHealthCheck();
             SetEngineProcessState(false);
             _autoSyncBackoffSeconds = 2.0;
             EngineState = EngineState.Stopped;
@@ -955,8 +1088,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void UpdateHealthCheck()
     {
-        bool a1Ready = OutputBuses.Count > 0 && !string.IsNullOrWhiteSpace(OutputBuses[0].DeviceId);
-        bool micReady = DynamicChannels.Any(c => c.IsHardwareInput && !string.IsNullOrWhiteSpace(c.DeviceId));
+        bool a1Ready = IsEngineConnected && PrimaryOutputBus is { Active: true, DeviceId.Length: > 0 };
+        bool micReady = PrimaryMicChannel is { SourceReady: true, DeviceId.Length: > 0 } mic && InputDevices.Any(d => d.Id == mic.DeviceId);
         bool ready = a1Ready && micReady;
         IsHealthWarning = !ready;
         HealthMessageKey = ready ? "Health_AllReady" : "Health_MissingA1";
@@ -1014,6 +1147,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ToggleNewChannelCreator() => IsNewChannelCreatorOpen = !IsNewChannelCreatorOpen;
 
     [RelayCommand]
+    private Task AssignSelectedAppAsync(DynamicChannelModel? channel)
+    {
+        if (channel is null || SelectedAudioSession is not { IsCapture: false } session)
+        {
+            SetError(LocalizationService.Instance.GetString("Mix_SelectApp"));
+            return Task.CompletedTask;
+        }
+        return DropProcessOnChannelAsync(session.AppName, channel);
+    }
+
+    [RelayCommand]
     private async Task CreateNewChannelAsync()
     {
         string name = string.IsNullOrWhiteSpace(NewChannelName)
@@ -1037,31 +1181,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         (bool ok, uint createdId) = await _pipeClient.CreateChannelAsync(name, sourceType, color);
         if (ok)
         {
-            if (!string.IsNullOrWhiteSpace(NewChannelAppProcess))
+            if (sourceType != "hardware_input" && !string.IsNullOrWhiteSpace(NewChannelAppProcess))
             {
-                await _pipeClient.BindAppToChannelAsync(NewChannelAppProcess.Trim(), createdId);
+                CheckResponse(await _pipeClient.BindAppToChannelAsync(NewChannelAppProcess.Trim(), createdId));
             }
             await RefreshV2MixerStateAsync();
         }
         else
         {
-            uint nextId = DynamicChannels.Count > 0 ? DynamicChannels.Max(c => c.ChannelId) + 1 : 2;
-            var ch = new DynamicChannelModel
-            {
-                ChannelId = nextId,
-                Name = name,
-                SourceType = sourceType,
-                Color = color,
-                SendA1 = sourceType != "process_loopback",
-                SendB2 = true,
-            };
-            if (!string.IsNullOrWhiteSpace(NewChannelAppProcess))
-            {
-                ch.BoundApps.Add(NewChannelAppProcess.Trim());
-            }
-            DynamicChannels.Add(ch);
-            AttachChannelHandlers();
-            RebuildConsoleChannelCollections();
+            SetError(LocalizationService.Instance.GetString("Mix_CreateFailed"));
+            return;
         }
 
         NewChannelName = string.Empty;
@@ -1089,18 +1218,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         else
         {
-            uint nextId = DynamicChannels.Count > 0 ? DynamicChannels.Max(c => c.ChannelId) + 1 : 4;
-            DynamicChannels.Add(new DynamicChannelModel
-            {
-                ChannelId = nextId,
-                Name = name,
-                SourceType = "app_group",
-                Color = color,
-                SendA1 = true,
-                SendB2 = true,
-            });
-            AttachChannelHandlers();
-            RebuildConsoleChannelCollections();
+            SetError(LocalizationService.Instance.GetString("Mix_CreateFailed"));
         }
     }
 
@@ -1112,7 +1230,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _pipeClient.DeleteChannelAsync(channel.ChannelId);
+        if (!CheckResponse(await _pipeClient.DeleteChannelAsync(channel.ChannelId))) return;
         DynamicChannels.Remove(channel);
         _cachedPrimaryMic = DynamicChannels.FirstOrDefault(c => c.IsHardwareInput);
         RebuildConsoleChannelCollections();
@@ -1127,7 +1245,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         DynamicChannelModel? owner = DynamicChannels.FirstOrDefault(c => c.ChannelId == chip.ChannelId);
-        await _pipeClient.UnbindAppFromChannelAsync(chip.ProcessName, chip.ChannelId);
+        if (!CheckResponse(await _pipeClient.UnbindAppFromChannelAsync(chip.ProcessName, chip.ChannelId))) return;
         if (owner is not null)
         {
             string? existing = owner.BoundApps.FirstOrDefault(
@@ -1145,7 +1263,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (parameter is ValueTuple<DynamicChannelModel, string> pair)
         {
-            await _pipeClient.UnbindAppFromChannelAsync(pair.Item2, pair.Item1.ChannelId);
+            if (!CheckResponse(await _pipeClient.UnbindAppFromChannelAsync(pair.Item2, pair.Item1.ChannelId))) return;
             pair.Item1.BoundApps.Remove(pair.Item2);
         }
     }
@@ -1161,20 +1279,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         else
         {
-            await RefreshDevicesAsync();
-            AudioDeviceInfo? defOut = OutputDevices.FirstOrDefault(d => d.IsDefault && !d.IsVirtual) ?? OutputDevices.FirstOrDefault();
-            AudioDeviceInfo? defMic = InputDevices.FirstOrDefault(d => d.IsDefault) ?? InputDevices.FirstOrDefault();
-            if (defOut is not null && OutputBuses.Count > 0)
-            {
-                OutputBuses[0].DeviceId = defOut.Id;
-            }
-            DynamicChannelModel? mic = PrimaryMicChannel;
-            if (defMic is not null && mic is not null)
-            {
-                mic.DeviceId = defMic.Id;
-            }
-            UpdateHealthCheck();
-            UpdateActiveMicDisplayName();
+            CheckResponse(resp);
         }
     }
 
@@ -1314,6 +1419,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             ReconcileDeviceCollection(InputDevices, nextInputs);
             ReconcileDeviceCollection(OutputDevices, nextOutputs);
+            var targets = nextOutputs.Where(d => !d.Name.Contains("AtrisWave", StringComparison.OrdinalIgnoreCase))
+                .Concat(nextInputs.Where(d => d.Name.Contains("AtrisWave", StringComparison.OrdinalIgnoreCase))).ToList();
+            targets.Insert(0, new AudioDeviceInfo { Name = LocalizationService.Instance.GetString("Mix_Disconnected") });
+            foreach (var bus in OutputBuses)
+            {
+                string? native = bus.BusId switch { "B1" => "AtrisWave Mic", "B2" => "AtrisWave Stream Mix", _ => null };
+                ReconcileDeviceCollection(bus.Targets, targets.Where(d => !d.IsInput ||
+                    (native is not null && d.Name.Contains(native, StringComparison.OrdinalIgnoreCase))).ToList());
+            }
         }
         finally
         {
@@ -1377,14 +1491,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task RefreshV2MixerStateAsync()
     {
+        long generation = _editGeneration;
         IReadOnlyList<DynamicChannelModel> channels = await _pipeClient.ListChannelsAsync();
         IReadOnlyList<OutputBusModel> buses = await _pipeClient.ListOutputBusesAsync();
+        if (generation != _editGeneration || _disposed) return;
+        if (channels.Count == 0 || buses.Count == 0)
+        {
+            IsMicConfirmed = false;
+            SetError(LocalizationService.Instance.GetString("Mix_RequestFailed"));
+            return;
+        }
 
         _suppressSync = true;
         try
         {
             if (channels.Count > 0)
             {
+                ChatMixBalance = channels[0].ChatMix;
                 ReconcileChannelsInPlace(channels);
                 AttachChannelHandlers();
             }
@@ -1400,7 +1523,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _suppressSync = false;
         }
 
-        IsMicMuted = PrimaryMicChannel?.Muted ?? false;
+        IsMicMuted = PrimaryMicChannel?.Muted ?? true;
+        IsMicConfirmed = PrimaryMicChannel is not null && !IsMicPending;
         RebuildConsoleChannelCollections();
         OnPropertyChanged(nameof(PrimaryOutputBus));
         OnPropertyChanged(nameof(PrimaryMicChannel));
@@ -1428,16 +1552,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 existing.Name = src.Name;
                 existing.SourceType = src.SourceType;
-                if (!string.IsNullOrWhiteSpace(src.DeviceId))
-                {
-                    existing.DeviceId = src.DeviceId;
-                }
+                existing.SourceReady = src.SourceReady;
+                existing.DeviceId = src.DeviceId;
                 existing.Color = src.Color;
                 existing.IsSystem = src.IsSystem;
                 existing.Volume = src.Volume;
                 existing.Muted = src.Muted;
                 existing.Solo = src.Solo;
                 existing.Pan = src.Pan;
+                existing.EqLowDb = src.EqLowDb;
+                existing.EqMidDb = src.EqMidDb;
+                existing.EqHighDb = src.EqHighDb;
+                existing.CompEnabled = src.CompEnabled;
+                existing.CompThresholdDb = src.CompThresholdDb;
+                existing.DuckSourceId = src.DuckSourceId;
+                existing.DuckDepthDb = src.DuckDepthDb;
                 existing.SendA1 = src.SendA1;
                 existing.SendA2 = src.SendA2;
                 existing.SendB1 = src.SendB1;
@@ -1476,10 +1605,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 existing.Role = src.Role;
                 existing.Name = src.Name;
-                if (!string.IsNullOrWhiteSpace(src.DeviceId))
-                {
-                    existing.DeviceId = src.DeviceId;
-                }
+                existing.DeviceId = src.DeviceId;
                 existing.DeviceName = src.DeviceName;
                 existing.IsVirtual = src.IsVirtual;
                 existing.Volume = src.Volume;
@@ -1516,12 +1642,50 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task RouteAppAsync(AudioSessionInfo? session)
     {
-        if (session is null || string.IsNullOrWhiteSpace(session.TargetDeviceId))
+        if (session is null || session.IsCapture || _suppressSync)
         {
             return;
         }
 
-        await _pipeClient.RouteAppAsync(session.Pid, session.TargetDeviceId, session.LoopbackCapture);
+        if (session.LoopbackCapture)
+        {
+            var existing = RoutingChannels.FirstOrDefault(c => c.EchoLockedA1A2 &&
+                c.BoundApps.Contains(session.AppName, StringComparer.OrdinalIgnoreCase));
+            if (existing is not null) return;
+            var idle = RoutingChannels.FirstOrDefault(c => c.EchoLockedA1A2 &&
+                !c.BoundApps.Any() && string.Equals(c.Name, session.EffectiveLabel, StringComparison.OrdinalIgnoreCase));
+            var created = idle is null
+                ? await _pipeClient.CreateChannelAsync(session.EffectiveLabel, "process_loopback", "#38BDF8")
+                : (Ok: true, ChannelId: idle.ChannelId);
+            if (!created.Ok)
+            {
+                session.LoopbackCapture = false;
+                SetError(LocalizationService.Instance.GetString("Mix_CreateFailed"));
+                return;
+            }
+            if (!CheckResponse(await _pipeClient.BindAppToChannelAsync(session.AppName, created.ChannelId)))
+            {
+                if (idle is null) await _pipeClient.DeleteChannelAsync(created.ChannelId);
+                session.LoopbackCapture = false;
+            }
+            await RefreshV2MixerStateAsync();
+            await RefreshRoutingRulesAsync();
+            return;
+        }
+        var previous = RoutingChannels.FirstOrDefault(c => c.EchoLockedA1A2 &&
+            c.BoundApps.Contains(session.AppName, StringComparer.OrdinalIgnoreCase));
+        if (previous is not null)
+        {
+            if (!CheckResponse(await _pipeClient.UnbindAppFromChannelAsync(session.AppName, previous.ChannelId)))
+            {
+                session.LoopbackCapture = true;
+                return;
+            }
+            await RefreshV2MixerStateAsync();
+            await RefreshRoutingRulesAsync();
+        }
+        if (!string.IsNullOrEmpty(session.TargetDeviceId))
+            CheckResponse(await _pipeClient.RouteAppAsync(session.Pid, session.TargetDeviceId, false));
     }
 
     [RelayCommand]
@@ -1529,6 +1693,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         DriverStatusInfo status = await _pipeClient.GetDriverStatusAsync();
         IsDriverInstalled = status.DriverInstalled;
+        if (status.FallbackMode == "vad_endpoints_unavailable")
+            SetError(LocalizationService.Instance.GetString("Mix_NotReady"));
         DriverStatusKey = status.DriverInstalled ? "Driver_StatusActive" : "Driver_StatusBridge";
     }
 
@@ -1562,32 +1728,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         string proc = processName.Trim();
 
-        // Remove from every other channel in-memory immediately for instant visual feedback
-        foreach (DynamicChannelModel ch in DynamicChannels)
-        {
-            string? match = ch.BoundApps.FirstOrDefault(a => string.Equals(a, proc, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-            {
-                ch.BoundApps.Remove(match);
-            }
-        }
-
-        if (targetChannel.IsSystem || targetChannel.ChannelId == 0)
-        {
-            await _pipeClient.BindAppToChannelAsync(proc, 0);
-        }
-        else if (!targetChannel.IsHardwareInput)
-        {
-            targetChannel.BoundApps.Add(proc);
-            EnginePipeResponse resp = await _pipeClient.BindAppToChannelAsync(proc, targetChannel.ChannelId);
-            if (!resp.Ok && !string.IsNullOrWhiteSpace(resp.Error))
-            {
-                SetError(resp.Error);
-            }
-        }
-
-        RebuildAppRoutingTrays();
+        if (targetChannel.IsHardwareInput) return;
+        EnginePipeResponse resp = await _pipeClient.BindAppToChannelAsync(proc, targetChannel.ChannelId);
+        if (!CheckResponse(resp)) return;
+        ClearError();
+        await RefreshV2MixerStateAsync();
         await RefreshRoutingRulesAsync();
+        await RefreshSessionsAsync();
     }
 
     [RelayCommand]
@@ -1629,35 +1776,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (targetCh is not null)
-        {
-            EnginePipeResponse bindResp = await _pipeClient.BindAppToChannelAsync(processName, targetCh.ChannelId);
-            if (bindResp.Ok)
-            {
-                await RefreshV2MixerStateAsync();
-                await RefreshRoutingRulesAsync();
-                await RefreshSessionsAsync();
-                return;
-            }
-        }
-
-        string targetDeviceId = !string.IsNullOrWhiteSpace(session.TargetDeviceId)
-            ? session.TargetDeviceId
-            : (targetCh?.DeviceId ?? string.Empty);
-
-        var rule = new RoutingRule
-        {
-            ProcessName = processName,
-            ChannelId = (uint)channelId,
-            TargetDeviceId = targetDeviceId,
-            LoopbackCapture = session.LoopbackCapture,
-        };
-
-        EnginePipeResponse resp = await _pipeClient.SetRoutingRuleAsync(rule);
-        if (resp.Ok)
-        {
-            await RefreshRoutingRulesAsync();
-        }
+        if (targetCh is null) SetError(LocalizationService.Instance.GetString("Mix_CreateFailed"));
+        else await DropProcessOnChannelAsync(processName, targetCh);
     }
 
     [RelayCommand]
@@ -1692,25 +1812,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void InstallVirtualDriver()
+    private async Task InstallVirtualDriverAsync()
     {
         try
         {
-            string? scriptPath = FindDriverInstallScript();
-            if (scriptPath is null)
+            (string? scriptPath, string? driverDir) = FindDriverInstallScript();
+            if (scriptPath is null || driverDir is null)
             {
-                SetError("Driver install script (driver\\scripts\\build-and-testsign.ps1) not found.");
+                SetError(LocalizationService.Instance.GetString("Mix_PackageMissing"));
                 return;
             }
-
-            var psi = new System.Diagnostics.ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
-                FileName = "powershell.exe",
-                Arguments = $"-ExecutionPolicy Bypass -NoExit -File \"{scriptPath}\" -Install",
+                FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{scriptPath}\" -DriverDir \"{driverDir}\"",
                 UseShellExecute = true,
                 Verb = "runas",
             };
-            System.Diagnostics.Process.Start(psi);
+            using var process = Process.Start(psi) ?? throw new InvalidOperationException("PowerShell");
+            await process.WaitForExitAsync();
+            if (process.ExitCode != 0)
+            {
+                SetError(LocalizationService.Instance.GetString(process.ExitCode == 3010
+                    ? "Mix_Reboot" : "Mix_InstallFailed") + $" ({process.ExitCode})");
+                return;
+            }
+            await RestartEngineAsync();
+            if (!IsDriverInstalled) SetError(LocalizationService.Instance.GetString("Mix_NotReady"));
         }
         catch (Exception ex)
         {
@@ -1718,25 +1846,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static string? FindDriverInstallScript()
+    private static (string? ScriptPath, string? DriverDir) FindDriverInstallScript()
     {
-        DirectoryInfo? dir = new(AppContext.BaseDirectory);
-        for (int i = 0; i < 6 && dir is not null; i++)
+        // 1. Installed / portable distribution: <AppDir>\driver\install-vad.ps1
+        string bundledDir = Path.Combine(AppContext.BaseDirectory, "driver");
+        string bundledScript = Path.Combine(bundledDir, "install-vad.ps1");
+        if (File.Exists(bundledScript) && File.Exists(Path.Combine(bundledDir, "AtrisWaveVAD.sys")))
         {
-            string candidate = Path.Combine(dir.FullName, "driver", "scripts", "build-and-testsign.ps1");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = dir.Parent;
+            return (bundledScript, bundledDir);
         }
-        return null;
+
+        return (null, null);
     }
 
     [RelayCommand]
     private async Task ApplyAllRoutingRulesAsync()
     {
-        await _pipeClient.ApplyRoutingRulesAsync();
+        if (!CheckResponse(await _pipeClient.ApplyRoutingRulesAsync())) return;
+        await RefreshV2MixerStateAsync();
         await RefreshSessionsAsync();
     }
 
@@ -1749,10 +1876,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         EnginePipeResponse resp = await _pipeClient.DeleteRoutingRuleAsync(rule.ProcessName);
-        if (resp.Ok)
-        {
-            RoutingRules.Remove(rule);
-        }
+        if (!CheckResponse(resp)) return;
+        RoutingRules.Remove(rule);
+        await RefreshV2MixerStateAsync();
+        await RefreshSessionsAsync();
     }
 
     [RelayCommand]
@@ -1778,7 +1905,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _pipeClient.LoadPresetAsync(PresetNameInput.Trim());
+        await LoadAndSyncPresetAsync(PresetNameInput.Trim());
     }
 
     private async Task<object?> HandleRpcAsync(string method, JsonElement? parameters)
@@ -1794,13 +1921,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         connected = IsEngineConnected,
                         sample_rate = SampleRate,
                         buffer_frames = BufferFrames,
-                        mic_muted = mic?.Muted ?? false,
+                        mic_muted = IsMicConfirmed ? mic?.Muted : null,
                     };
                 });
             case "toggle_mic_mute":
-                await Application.Current.Dispatcher.InvokeAsync(ToggleMicMute);
-                return await Application.Current.Dispatcher.InvokeAsync(() =>
-                    (object)new { mic_muted = PrimaryMicChannel?.Muted ?? false });
+                bool applied = await Application.Current.Dispatcher.InvokeAsync(() => RequestMuteAsync(1, null)).Task.Unwrap();
+                return new { ok = applied, mic_muted = applied ? (bool?)IsMicMuted : null };
             case "set_channel_volume":
                 if (parameters is JsonElement pVol &&
                     pVol.TryGetProperty("channel_id", out JsonElement chEl) &&
@@ -1825,13 +1951,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     uint cid = chM.GetUInt32();
                     bool muted = mEl.GetBoolean();
-                    bool updated = await Application.Current.Dispatcher.InvokeAsync(() =>
-                    {
-                        DynamicChannelModel? ch = DynamicChannels.FirstOrDefault(c => c.ChannelId == cid);
-                        if (ch is null) return false;
-                        ch.Muted = muted;
-                        return true;
-                    });
+                    bool updated = await Application.Current.Dispatcher.InvokeAsync(() => RequestMuteAsync(cid, muted)).Task.Unwrap();
                     return new { ok = updated };
                 }
                 return new { ok = false };
@@ -1841,8 +1961,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     string? presetName = nameEl.GetString();
                     if (!string.IsNullOrWhiteSpace(presetName))
                     {
-                        EnginePipeResponse resp = await _pipeClient.LoadPresetAsync(presetName);
-                        return new { ok = resp.Ok };
+                        bool loaded = await Application.Current.Dispatcher.InvokeAsync(() => LoadAndSyncPresetAsync(presetName)).Task.Unwrap();
+                        return new { ok = loaded };
                     }
                 }
                 return new { ok = false };
@@ -1950,6 +2070,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = CheckForUpdatesDelayedAsync();
     }
 
+    [RelayCommand]
     private async Task SyncAllFromEngineAsync()
     {
         if (_isSyncingFromEngine)
@@ -1967,10 +2088,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             await RefreshDriverStatusAsync();
             await RefreshRoutingRulesAsync();
 
-            if (IsHealthWarning)
-            {
-                await AutoSetupDefaultsAsync();
-            }
+            await SyncMicAsync();
 
             if (OutputDevices.Count > 0 && InputDevices.Count > 0)
             {
@@ -2014,13 +2132,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return plus >= 0 ? info[..plus] : info;
         }
 
-        return "0.1.4";
+        return "0.1.5";
     }
 
     [RelayCommand]
     private void OpenChannelDrawer(DynamicChannelModel? channel)
     {
         if (channel is null) return;
+        if (IsChannelDrawerOpen && ReferenceEquals(SelectedDrawerChannel, channel))
+        {
+            IsChannelDrawerOpen = false;
+            return;
+        }
+
         SelectedDrawerChannel = channel;
         IsChannelDrawerOpen = true;
     }

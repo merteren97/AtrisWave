@@ -296,6 +296,16 @@ void test_audio_helpers() {
     ATRIS_CHECK(!atriswave::audio::WasapiDeviceEnumerator::is_virtual_device_name("Realtek(R) Audio"),
                 "Realtek is not virtual");
 
+    using Devices = atriswave::audio::WasapiDeviceEnumerator;
+    const std::vector<atriswave::audio::AudioDeviceInfo> endpoints{
+        {"usb", "USB", "", true}, {"hdmi", "Monitor", "", false},
+        {"mic", "SteelSeries Sonar - Microphone", "", true, true, true},
+        {"game", "SteelSeries Sonar - Gaming", "", false, true, true}};
+    ATRIS_CHECK(Devices::setup_endpoint(endpoints, true) == "mic", "Prefer configured Sonar mic");
+    ATRIS_CHECK(Devices::setup_endpoint(endpoints, false) == "game", "Prefer configured Sonar output");
+    ATRIS_CHECK(Devices::setup_endpoint({{"vad", "AtrisWave Mic", "", true, true, true}}, true).empty(),
+                "Do not feed AtrisWave back into itself");
+
     ATRIS_CHECK(!atriswave::audio::ConfigStore::is_valid_preset_name(""), "Empty preset rejected");
     ATRIS_CHECK(!atriswave::audio::ConfigStore::is_valid_preset_name("../evil"), "Path traversal rejected");
     ATRIS_CHECK(!atriswave::audio::ConfigStore::is_valid_preset_name("sub/dir"), "Slash rejected");

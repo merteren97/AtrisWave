@@ -289,11 +289,16 @@ public:
             return STATUS_INVALID_PARAMETER;
         }
 
-        const ULONG min_bytes = kDefaultFramesPerTick * frame_bytes_ * 4u;
+        // Keep at least two ticks of DMA, with integral frames per notification.
+        const ULONG min_bytes = kDefaultFramesPerTick * frame_bytes_ * 2u;
+        if (requested_size == 0 || requested_size > 0x10000u) {
+            return STATUS_INVALID_PARAMETER;
+        }
         ULONG alloc_bytes = (requested_size < min_bytes) ? min_bytes : requested_size;
-        const ULONG rem = alloc_bytes % frame_bytes_;
+        const ULONG alignment = frame_bytes_ * (notify_count_ ? notify_count_ : 1u);
+        const ULONG rem = alloc_bytes % alignment;
         if (rem != 0u) {
-            alloc_bytes += (frame_bytes_ - rem);
+            alloc_bytes += (alignment - rem);
         }
 
         PHYSICAL_ADDRESS low_addr{};
@@ -321,7 +326,6 @@ public:
         dma_buffer_ = static_cast<uint8_t*>(mapped);
         dma_bytes_ = alloc_bytes;
         byte_pos_ = 0u;
-        last_notify_idx_ = 0u;
 
         *audio_buffer_mdl = mdl;
         *actual_size = alloc_bytes;
@@ -412,6 +416,11 @@ public:
             return STATUS_NO_MATCH;
         }
 
+        if (wfx.nBlockAlign != wfx.nChannels * (wfx.wBitsPerSample / 8u) ||
+            wfx.nAvgBytesPerSec != wfx.nSamplesPerSec * wfx.nBlockAlign ||
+            (dma_buffer_ != nullptr && is_float != is_float32_)) {
+            return STATUS_NO_MATCH;
+        }
         is_float32_ = is_float;
         sample_rate_ = wfx.nSamplesPerSec;
         channels_ = wfx.nChannels;
@@ -426,13 +435,7 @@ public:
         }
 
         if (state == KSSTATE_RUN) {
-            if (ctx_ != nullptr && endpoint_id_ < ATRISWAVE_VAD_ENDPOINT_COUNT) {
-                KIRQL old_irql;
-                KeAcquireSpinLock(&ctx_->state_lock, &old_irql);
-                ctx_->endpoints[endpoint_id_].active = 1u;
-                ctx_->endpoints[endpoint_id_].ring_header.state = ATRISWAVE_VAD_RING_STATE_RUNNING;
-                KeReleaseSpinLock(&ctx_->state_lock, old_irql);
-            }
+            AtrisWaveSetStreamRunning(ctx_, endpoint_id_, true);
             InterlockedExchange(&running_, 1);
             LARGE_INTEGER due;
             due.QuadPart = -static_cast<LONGLONG>(kTickPeriodMs) * 10000LL;
@@ -441,16 +444,8 @@ public:
             StopTimerAndDpc();
             if (state == KSSTATE_STOP) {
                 InterlockedExchange(&byte_pos_, 0);
-                last_notify_idx_ = 0u;
                 if (dma_buffer_ != nullptr && dma_bytes_ > 0u) {
                     RtlZeroMemory(dma_buffer_, dma_bytes_);
-                }
-                if (ctx_ != nullptr && endpoint_id_ < ATRISWAVE_VAD_ENDPOINT_COUNT) {
-                    KIRQL old_irql;
-                    KeAcquireSpinLock(&ctx_->state_lock, &old_irql);
-                    ctx_->endpoints[endpoint_id_].active = 0u;
-                    ctx_->endpoints[endpoint_id_].ring_header.state = ATRISWAVE_VAD_RING_STATE_STOPPED;
-                    KeReleaseSpinLock(&ctx_->state_lock, old_irql);
                 }
             }
         }
@@ -468,7 +463,10 @@ public:
         _Out_ ULONG* offset_from_first_page,
         _Out_ MEMORY_CACHING_TYPE* cache_type) override
     {
-        notify_count_ = (notification_count == 0u) ? 2u : notification_count;
+        if (notification_count != 1u && notification_count != 2u) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        notify_count_ = notification_count;
         return AllocateAudioBuffer(requested_size, audio_buffer_mdl, actual_size, offset_from_first_page, cache_type);
     }
 
@@ -522,9 +520,12 @@ public:
 private:
     void StopTimerAndDpc()
     {
-        InterlockedExchange(&running_, 0);
+        const LONG was_running = InterlockedExchange(&running_, 0);
         KeCancelTimer(&timer_);
         KeFlushQueuedDpcs();
+        if (was_running) {
+            AtrisWaveSetStreamRunning(ctx_, endpoint_id_, false);
+        }
     }
 
     void ClearNotifyEvents()
@@ -590,12 +591,9 @@ private:
 
         if (notify_count_ > 0u) {
             const ULONG region_bytes = dma_bytes_ / notify_count_;
-            if (region_bytes > 0u) {
-                const ULONG new_idx = next_pos / region_bytes;
-                if (new_idx != last_notify_idx_) {
-                    last_notify_idx_ = new_idx;
-                    SignalNotifyEventsDpc();
-                }
+            // With one notification, both indices are zero even on wrap.
+            if (next_pos < cur_pos || cur_pos / region_bytes != next_pos / region_bytes) {
+                SignalNotifyEventsDpc();
             }
         }
     }
@@ -685,8 +683,7 @@ private:
     KSSTATE state_{KSSTATE_STOP};
     LONG running_{0};
     LONG byte_pos_{0};
-    ULONG notify_count_{2u};
-    ULONG last_notify_idx_{0u};
+    ULONG notify_count_{0u};
 
     KTIMER timer_{};
     KDPC dpc_{};
@@ -790,8 +787,8 @@ public:
         _In_ BOOLEAN capture,
         _In_ PKSDATAFORMAT data_format) override
     {
-        UNREFERENCED_PARAMETER(pin);
-        if (out_stream == nullptr || port_stream == nullptr || data_format == nullptr) {
+        if (pin != 0u || (capture != FALSE) != is_capture_ ||
+            out_stream == nullptr || port_stream == nullptr || data_format == nullptr) {
             return STATUS_INVALID_PARAMETER;
         }
         *out_stream = nullptr;
