@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="394 1174 736 736" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" fill="none" role="img" aria-labelledby="l1-title-dark l1-desc-dark">
+  <title id="l1-title-dark">AtrisWave V2 Cobalt Ice (Dark)</title>
+  <desc id="l1-desc-dark">AtrisWave V2 separated pulse logo in Cobalt Ice (Dark) left-wing palette.</desc>
+  <defs>
+    <linearGradient id="l1-wing-dark" x1="15%" y1="100%" x2="85%" y2="0%" gradientUnits="objectBoundingBox">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="l1-pulse-dark" x1="720" y1="1680" x2="1100" y2="1680" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="100%" stop-color="#F8FAFC" />
+    </linearGradient>
+    <linearGradient id="l1-echo-dark" x1="740" y1="1780" x2="1080" y2="1780" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.25" />
+      <stop offset="50%" stop-color="#F8FAFC" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0.25" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(0,1559) scale(0.1,-0.1)" stroke="none">
+    <path fill="url(#l1-wing-dark)" d="M8730 2659 l0 -675 -38 -57 c-21 -31 -56 -86 -77 -122 -40 -68 -48 -81 -192 -305 -49 -77 -109 -173 -132 -213 -24 -41 -84 -136 -134 -212 -51 -76 -119 -182 -152 -235 -33 -53 -90 -143 -126 -199 -37 -57 -85 -134 -108 -172 -23 -38 -70 -113 -104 -166 -34 -53 -113 -177 -176 -275 -113 -177 -193 -303 -265 -418 -21 -33 -91 -143 -155 -245 -167 -263 -337 -533 -495 -786 -28 -43 -89 -140 -137 -214 -47 -75 -96 -155 -108 -178 -12 -23 -30 -48 -41 -54 -11 -7 -20 -17 -20 -23 0 -5 -30 -57 -66 -115 -37 -58 -105 -168 -152 -245 -47 -77 -111 -178 -142 -225 -32 -47 -88 -134 -125 -195 -38 -60 -102 -160 -142 -222 -65 -99 -78 -113 -107 -119 -47 -8 -1383 -1 -1392 8 -4 4 4 25 18 45 14 21 60 94 102 163 43 69 87 139 98 155 11 17 71 113 134 215 62 102 145 235 184 295 181 282 326 511 401 635 46 74 124 198 174 275 50 77 115 181 145 230 29 50 83 135 120 190 58 88 174 273 254 405 15 25 59 95 99 156 40 60 86 131 102 158 112 177 363 572 431 678 35 54 71 112 80 130 9 18 67 110 129 203 157 239 210 328 197 333 -6 2 -48 26 -94 54 -46 28 -126 75 -178 103 -235 129 -301 166 -395 220 -155 91 -222 128 -330 184 -55 29 -101 54 -104 57 -2 2 43 26 100 53 57 27 216 103 353 170 137 66 250 121 252 121 2 0 108 51 236 114 128 62 361 175 518 251 440 212 959 464 1235 599 277 136 295 144 313 145 9 1 12 -140 12 -675z" />
+  </g>
+  <path d="M 730 1690 C 760 1690, 770 1575, 800 1575 C 830 1575, 845 1805, 875 1805 C 905 1805, 920 1530, 955 1530 C 990 1530, 1005 1785, 1035 1785 C 1065 1785, 1072 1690, 1098 1690" stroke="url(#l1-pulse-dark)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+  <path d="M 760 1848 L 1070 1848" stroke="url(#l1-echo-dark)" stroke-width="12" stroke-linecap="round" fill="none" />
+</svg>

@@ -1,16 +1,71 @@
-[English](README.md) | Türkçe
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/atris-wave-logo-dark.svg" />
+    <img src="docs/branding/atris-wave-logo-light.svg" alt="AtrisWave" width="112" height="112" />
+  </picture>
+  <h1>AtrisWave</h1>
+  <p><strong>Windows için yerel, açık kaynaklı ses mikseri, uygulama yönlendirici ve çift yollu mikrofon DSP stüdyosu.</strong></p>
+  <p>
+    <a href="README.md">English</a> ·
+    <a href="README-TR.md"><strong>Türkçe</strong></a>
+  </p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/Lisans-Apache--2.0-blue.svg" alt="Lisans: Apache-2.0" /></a>
+    <a href="https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml"><img src="https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/merteren97/AtrisWave/releases"><img src="https://github.com/merteren97/AtrisWave/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg" alt="Platform: Windows 10/11" />
+    <img src="https://img.shields.io/badge/Teknoloji-.NET%2010%20WPF%20%2B%20C%2B%2B20-512BD4.svg" alt="Teknoloji: .NET 10 WPF + C++20" />
+  </p>
+  <br />
+  <img src="docs/images/mixer-console-tr.png" alt="AtrisWave Konsol Mikseri" width="100%" />
+</div>
 
-**v0.1.5** günlük mikser, yönlendirme matrisi ve mikrofon giriş kontrollerini ekler. Standart indirme paketi sanal sürücü içermez. Yerel sanal kanallar için imzalı AtrisWaveVAD sürücüsünün ayrıca kurulması gerekir. Sanal makine testi yalnızca geliştirme amaçlıdır.
-
-# AtrisWave
-
-[![Lisans: Apache-2.0](https://img.shields.io/badge/Lisans-Apache--2.0-blue.svg)](LICENSE)
-[![CI](https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml/badge.svg)](https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml)
-[![Release](https://github.com/merteren97/AtrisWave/actions/workflows/release.yml/badge.svg)](https://github.com/merteren97/AtrisWave/releases)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#)
-[![Teknoloji: .NET 10 WPF + C++20](https://img.shields.io/badge/Teknoloji-.NET%2010%20WPF%20%2B%20C%2B%2B20-512BD4.svg)](#)
+> **v0.1.6:** Yeni Cobalt Ice marka kimliği ve uygulama ikonunu, yüksek çözünürlüklü stüdyo ekran görüntüleriyle yenilenmiş İngilizce/Türkçe README belgelerini ekler ve v0.1.5 günlük mikser, yönlendirme matrisi ile mikrofon giriş kontrollerinin üzerine inşa edilir. Standart indirme paketi sanal sürücü içermez. Yerel sanal kanallar için imzalı AtrisWaveVAD sürücüsünün ayrıca kurulması gerekir. Sanal makine testi yalnızca geliştirme amaçlıdır.
 
 **AtrisWave**; oyuncular, yayıncılar, podcaster'lar ve içerik üreticileri için geliştirilen yerel (native), açık kaynaklı, hepsi-bir-arada Windows ses paketidir. **Sanal kanal ayırma**, **uygulama bazlı ses yönlendirme**, **gerçek zamanlı mikrofon DSP'si**, **düşük gecikmeli çift yollu (dual-path) monitörleme** ve **süreç dışı korumalı CLAP/VST3 eklenti barındırmayı** sade bir masaüstü stüdyosunda birleştirir.
+
+---
+
+## Arayüz Turu
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/mixer-console-tr.png">
+        <img src="docs/images/mixer-console-tr.png" alt="Konsol Mikseri" />
+      </a>
+      <br />
+      <strong>Konsol Mikseri</strong><br />
+      <sub>ChatMix dengesi, sürükle-bırak uygulama etiketleri ve 60 FPS Skia metreleriyle dinamik 16 kanallı raf.</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/mic-studio-tr.png">
+        <img src="docs/images/mic-studio-tr.png" alt="Çift Yollu Mikrofon DSP Stüdyosu" />
+      </a>
+      <br />
+      <strong>Çift Yollu Mikrofon DSP Stüdyosu</strong><br />
+      <sub>Düşük gecikmeli sidetone monitörleme ile gürültü azaltma, gate, 5 bant ZDF EQ, FFT analizör, reverb ve ön ayarlar.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/app-routing-tr.png">
+        <img src="docs/images/app-routing-tr.png" alt="Ses Matrisi ve Çıkış Veriyolları (A1/A2/B1/B2)" />
+      </a>
+      <br />
+      <strong>Ses Matrisi ve Çıkış Veriyolları (<code>A1/A2/B1/B2</code>)</strong><br />
+      <sub>Yankı kilidi ve döngü korumasıyla kanalları ve uygulamaları donanım ve sanal çıkış veriyollarına yönlendirin.</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/soundboard-tr.png">
+        <img src="docs/images/soundboard-tr.png" alt="12 Tuşlu WAV Soundboard" />
+      </a>
+      <br />
+      <strong>12 Tuşlu WAV Soundboard</strong><br />
+      <sub>Özel <code>.wav</code> kliplerini gerçek zamanlı olarak doğrudan herhangi bir sanal kanala veya çıkış veriyoluna tetikleyin.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -26,7 +81,7 @@
   - **Yayın Zinciri**: Spektral Gürültü Engelleyici, Noise Gate, 5 Bantlı Cytomic/Simper ZDF SVF Parametrik EQ (**AutoEq `.txt` içe aktarma** ve **Canlı 32 Bantlı FFT Spektrum Analizörü** ile), Kompresör + **Kanallar Arası Sidechain Ducking**, Algoritmik + **FFT Konvolüsyon Reverb** (*Studio Booth*, *Broadcast Room*, *Concert Hall*), Gerçek Zamanlı **Pitch Shifter** (`-12 .. +12 st`) ve **True-Peak Limiter**.
 - **Süreç Dışı Eklenti Koruması (`plugin-host/`)**: **CLAP** ve **VST3 (3.8+ MIT)** eklentilerini **5 ms çökme-baypas (crash-bypass)** korumalı izole `AtrisWavePluginHost.exe` sürecinde çalıştırın.
 - **Otomasyon, Genel Kısayollar ve Otomatik Güncelleyici**: Yerel Win32 genel kısayolları (`Ctrl+Alt+M` Mikrofon Sessiz, `Ctrl+Alt+S` Sidetone), yalnızca loopback üzerinden çalışan Stream Deck / Touch Portal **JSON-RPC 2.0 API** (`http://127.0.0.1:18923/rpc`) ve **SHA-256** (`SHA256SUMS.txt`) doğrulamalı yerleşik **GitHub Releases Otomatik Güncelleyici**.
-- **60 FPS Obsidian Stüdyo Konsol Arayüzü (`v0.1.4`)**: Master/System, Game, Chat, Mikrofon ve tek tıkla Media/Aux/Özel sanal kanallı Sonar tarzı Konsol Mikseri, sürükle-bırak destekli canlı aktif ses/mikrofon uygulama etiketleri, gerçek zamanlı ChatMix Oyun/Sohbet denge kaydırıcısı, isteğe bağlı Yayıncı Modu (`A1/A2/B1/B2`), **5 Tek Tıklamalı Stüdyo Ses Ön Ayarı** ve **A/B Karşılaştırma** özellikli Basit/Pro Mikrofon Stüdyosu, kristal netliğinde **44.1 / 48 / 96 / 192 kHz** örnekleme hızı PLL eşleme, özel 60 FPS `SkiaSharp` Döner Düğmeler / Konsol Fader'ları / VU Metreler, 12 Tuşlu WAV Soundboard, Hızlı Miks Tepsi Penceresi ve Türkçe / İngilizce dil desteği.
+- **60 FPS Obsidian Stüdyo Konsol Arayüzü**: Master/System, Game, Chat, Mikrofon ve tek tıkla Media/Aux/Özel sanal kanallı Sonar tarzı Konsol Mikseri, sürükle-bırak destekli canlı aktif ses/mikrofon uygulama etiketleri, gerçek zamanlı ChatMix Oyun/Sohbet denge kaydırıcısı, isteğe bağlı Yayıncı Modu (`A1/A2/B1/B2`), **5 Tek Tıklamalı Stüdyo Ses Ön Ayarı** ve **A/B Karşılaştırma** özellikli Basit/Pro Mikrofon Stüdyosu, kristal netliğinde **44.1 / 48 / 96 / 192 kHz** örnekleme hızı PLL eşleme, özel 60 FPS `SkiaSharp` Döner Düğmeler / Konsol Fader'ları / VU Metreler, 12 Tuşlu WAV Soundboard, Hızlı Miks Tepsi Penceresi ve Türkçe / İngilizce dil desteği.
 
 ---
 
@@ -105,6 +160,26 @@ iscc installer/AtrisWave.iss
 ```
 
 WinGet paketleme ayrıntıları için [installer/README.md](installer/README.md) ve [installer/winget/AtrisWave.yaml](installer/winget/AtrisWave.yaml) dosyalarına bakın.
+
+---
+
+## Marka Varlıkları
+
+<details>
+<summary>Logo Keşif ve Palet Önizlemeleri (Seçilen: L1 Cobalt Ice)</summary>
+
+<p>
+  Resmî tema duyarlı <strong>L1 Cobalt Ice</strong> SVG varlıkları <code>docs/branding/</code> dizininde (<code>atris-wave-logo-dark.svg</code>, <code>atris-wave-logo-light.svg</code>) yer alır; keşif sayfaları:
+  <a href="docs/branding/logo-variations-preview.png">Logo Varyasyonları (V1–V6)</a> ·
+  <a href="docs/branding/logo-v2-color-palettes-preview.png">V2 Renk Paletleri</a> ·
+  <a href="docs/branding/logo-v2-left-wing-preview.png">V2 Sol Kanat Paletleri</a>.
+</p>
+
+<a href="docs/branding/logo-variations-preview.png">
+  <img src="docs/branding/logo-variations-preview.png" alt="AtrisWave Logo Varyasyonları V1–V6" width="100%" />
+</a>
+
+</details>
 
 ---
 

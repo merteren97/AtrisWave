@@ -1,16 +1,71 @@
-English | [Türkçe](README-TR.md)
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/atris-wave-logo-dark.svg" />
+    <img src="docs/branding/atris-wave-logo-light.svg" alt="AtrisWave" width="112" height="112" />
+  </picture>
+  <h1>AtrisWave</h1>
+  <p><strong>Native, open-source Windows audio mixer, per-app router, and dual-path microphone DSP studio.</strong></p>
+  <p>
+    <a href="README.md"><strong>English</strong></a> ·
+    <a href="README-TR.md">Türkçe</a>
+  </p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
+    <a href="https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml"><img src="https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/merteren97/AtrisWave/releases"><img src="https://github.com/merteren97/AtrisWave/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg" alt="Platform: Windows 10/11" />
+    <img src="https://img.shields.io/badge/Stack-.NET%2010%20WPF%20%2B%20C%2B%2B20-512BD4.svg" alt="Stack: .NET 10 WPF + C++20" />
+  </p>
+  <br />
+  <img src="docs/images/mixer-console-en.png" alt="AtrisWave Console Mixer" width="100%" />
+</div>
 
-**v0.1.5** adds a daily mixer, a routing matrix and microphone input controls. The standard download excludes the virtual driver. Native virtual channels require a separately installed, signed AtrisWaveVAD driver. The test VM procedure is for development only.
-
-# AtrisWave
-
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![CI](https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml/badge.svg)](https://github.com/merteren97/AtrisWave/actions/workflows/ci.yml)
-[![Release](https://github.com/merteren97/AtrisWave/actions/workflows/release.yml/badge.svg)](https://github.com/merteren97/AtrisWave/releases)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#)
-[![Stack: .NET 10 WPF + C++20](https://img.shields.io/badge/Stack-.NET%2010%20WPF%20%2B%20C%2B%2B20-512BD4.svg)](#)
+> **v0.1.6:** Introduces the new Cobalt Ice brand identity and application icon, refreshed English/Turkish README documentation with high-DPI studio screenshots, building on the v0.1.5 daily mixer, routing matrix, and microphone input controls. The standard download excludes the virtual driver. Native virtual channels require a separately installed, signed AtrisWaveVAD driver. The test VM procedure is for development only.
 
 **AtrisWave** is a native, open-source, all-in-one Windows audio suite built for gamers, streamers, podcasters, and creators. It combines **virtual channel splitting**, **per-application audio routing**, **real-time microphone DSP**, **low-latency dual-path monitoring**, and **sandboxed CLAP/VST3 plugin hosting** in a clean, bloat-free desktop studio.
+
+---
+
+## Visual Tour
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/mixer-console-en.png">
+        <img src="docs/images/mixer-console-en.png" alt="Console Mixer" />
+      </a>
+      <br />
+      <strong>Console Mixer</strong><br />
+      <sub>Dynamic 16-channel rack with ChatMix balance, drag-and-drop app chips, and 60 FPS Skia meters.</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/mic-studio-en.png">
+        <img src="docs/images/mic-studio-en.png" alt="Dual-Path Mic DSP Studio" />
+      </a>
+      <br />
+      <strong>Dual-Path Mic DSP Studio</strong><br />
+      <sub>Low-latency sidetone monitoring paired with denoiser, gate, 5-band ZDF EQ, FFT analyzer, reverb, and presets.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/app-routing-en.png">
+        <img src="docs/images/app-routing-en.png" alt="Audio Matrix & Output Buses (A1/A2/B1/B2)" />
+      </a>
+      <br />
+      <strong>Audio Matrix &amp; Output Buses (<code>A1/A2/B1/B2</code>)</strong><br />
+      <sub>Route any channel or application to hardware and virtual output buses with echo lock and loop protection.</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/soundboard-en.png">
+        <img src="docs/images/soundboard-en.png" alt="12-Pad WAV Soundboard" />
+      </a>
+      <br />
+      <strong>12-Pad WAV Soundboard</strong><br />
+      <sub>Trigger custom <code>.wav</code> clips in real time directly into any virtual channel or output bus.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -26,7 +81,7 @@ English | [Türkçe](README-TR.md)
   - **Broadcast / Stream Chain**: Spectral Denoiser, Noise Gate, 5-Band Cytomic/Simper ZDF SVF Parametric EQ (with **AutoEq `.txt` import** & **Live 32-Band FFT Spectrum Analyzer**), Compressor + **Cross-Channel Sidechain Ducking**, Algorithmic + **FFT Convolution Reverb** (*Studio Booth*, *Broadcast Room*, *Concert Hall*), Real-Time **Pitch Shifter** (`-12 .. +12 st`), and **True-Peak Limiter**.
 - **Out-of-Process Plugin Sandbox (`plugin-host/`)**: Host **CLAP** and **VST3 (3.8+ MIT)** plugins in an isolated `AtrisWavePluginHost.exe` process with **5 ms crash-bypass** protection.
 - **Automation, Hotkeys & Auto-Updater**: Native Win32 global hotkeys (`Ctrl+Alt+M` Mic Mute, `Ctrl+Alt+S` Sidetone), loopback-only Stream Deck / Touch Portal **JSON-RPC 2.0 API** (`http://127.0.0.1:18923/rpc`), and a built-in **GitHub Releases Auto-Updater** with **SHA-256** (`SHA256SUMS.txt`) checksum verification.
-- **60 FPS Obsidian Studio Console UI (`v0.1.4`)**: Sonar-inspired Console Mixer with Master/System, Game, Chat, Mic, and 1-click Media/Aux/Custom virtual channels, live active render/capture app chips with drag-and-drop routing, real-time ChatMix Game/Chat balance slider, optional Streamer Mode (`A1/A2/B1/B2`), Simple/Pro Mic Studio with **5 One-Click Studio Voice Presets** & **A/B Compare**, crystal-clear **44.1 / 48 / 96 / 192 kHz** sample-rate PLL matching, custom 60 FPS `SkiaSharp` Rotary Knobs / Console Faders / VU Meters, 12-Pad WAV Soundboard, Quick-Mix Tray Flyout, and EN/TR localization.
+- **60 FPS Obsidian Studio Console UI**: Sonar-inspired Console Mixer with Master/System, Game, Chat, Mic, and 1-click Media/Aux/Custom virtual channels, live active render/capture app chips with drag-and-drop routing, real-time ChatMix Game/Chat balance slider, optional Streamer Mode (`A1/A2/B1/B2`), Simple/Pro Mic Studio with **5 One-Click Studio Voice Presets** & **A/B Compare**, crystal-clear **44.1 / 48 / 96 / 192 kHz** sample-rate PLL matching, custom 60 FPS `SkiaSharp` Rotary Knobs / Console Faders / VU Meters, 12-Pad WAV Soundboard, Quick-Mix Tray Flyout, and EN/TR localization.
 
 ---
 
@@ -105,6 +160,26 @@ iscc installer/AtrisWave.iss
 ```
 
 See [installer/README.md](installer/README.md) and [installer/winget/AtrisWave.yaml](installer/winget/AtrisWave.yaml) for WinGet packaging details.
+
+---
+
+## Brand Assets
+
+<details>
+<summary>Logo Exploration &amp; Palette Sheets (Selected: L1 Cobalt Ice)</summary>
+
+<p>
+  Official theme-aware <strong>L1 Cobalt Ice</strong> SVG assets live in <code>docs/branding/</code> (<code>atris-wave-logo-dark.svg</code>, <code>atris-wave-logo-light.svg</code>), with exploration sheets below:
+  <a href="docs/branding/logo-variations-preview.png">Logo Variations (V1–V6)</a> ·
+  <a href="docs/branding/logo-v2-color-palettes-preview.png">V2 Color Palettes</a> ·
+  <a href="docs/branding/logo-v2-left-wing-preview.png">V2 Left-Wing Palettes</a>.
+</p>
+
+<a href="docs/branding/logo-variations-preview.png">
+  <img src="docs/branding/logo-variations-preview.png" alt="AtrisWave Logo Variations V1–V6" width="100%" />
+</a>
+
+</details>
 
 ---
 
